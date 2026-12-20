@@ -11,6 +11,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fails if any internal company registry or host reference is committed (for example in a lockfile).
+  no-internal-references:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for forbidden references
+        run: |
+          # Character classes keep this file itself free of the forbidden words.
+          if git grep -nIiE 'j[n]j|artifact[r]epo' -- .; then
+            echo "::error::Forbidden internal reference found (see lines above). Remove it; use public registries only."
+            exit 1
+          fi
+          echo "No forbidden references."
+
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 40
