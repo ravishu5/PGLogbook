@@ -3,7 +3,15 @@ package org.mdpeds.logbook.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -166,8 +174,17 @@ fun BackTopBar(title: String, onBack: (() -> Unit)?, subtitle: String? = null, a
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
         },
         actions = { actions() },
+        colors = appTopBarColors(),
     )
 }
+
+/** Top bar colours shared by every screen: blends into the canvas, tints slightly when content scrolls under it. */
+@Composable
+fun appTopBarColors() = TopAppBarDefaults.topAppBarColors(
+    containerColor = MaterialTheme.colorScheme.background,
+    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+    titleContentColor = MaterialTheme.colorScheme.onBackground,
+)
 
 @Composable
 fun LoadingBox(modifier: Modifier = Modifier) {
@@ -181,7 +198,10 @@ fun MessageBox(icon: ImageVector, title: String, body: String?, modifier: Modifi
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.primary) {
+            Icon(icon, contentDescription = null, modifier = Modifier.padding(16.dp).size(32.dp))
+        }
+        Spacer(Modifier.height(4.dp))
         Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         if (body != null) Text(body, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (action != null) {
@@ -239,7 +259,7 @@ fun ScreenList(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit)
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 840.dp).fillMaxSize().testTag("list"),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             content = content,
         )
@@ -301,7 +321,11 @@ fun WelcomeEmailHandler(emails: Flow<WelcomeEmailResult>, snackbar: SnackbarHost
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(top = 4.dp))
+    Row(modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(4.dp).height(18.dp).background(MaterialTheme.colorScheme.secondary, RoundedCornerShape(50)))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
 }
 
 @Composable
@@ -312,21 +336,50 @@ fun InfoCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = CardDefaults.cardColors(containerColor = container)
+    val shape = MaterialTheme.shapes.large
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val body: @Composable ColumnScope.() -> Unit = { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) }
     if (onClick != null) {
-        Card(onClick = onClick, modifier = modifier.fillMaxWidth(), colors = colors) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content) }
+        Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, border = border, elevation = elevation, content = body)
     } else {
-        Card(modifier = modifier.fillMaxWidth(), colors = colors) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content) }
+        Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, border = border, elevation = elevation, content = body)
+    }
+}
+
+/** Highlight card on the brand gradient, used for the most important summary on a screen. */
+@Composable
+fun HeroCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    val brand = AppTheme.brand
+    val shape = MaterialTheme.shapes.large
+    val inner: @Composable () -> Unit = {
+        Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(brand.gradientStart, brand.gradientEnd)))) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
+    }
+    if (onClick != null) {
+        Surface(onClick = onClick, shape = shape, contentColor = brand.onGradient, modifier = modifier.fillMaxWidth(), content = inner)
+    } else {
+        Surface(shape = shape, contentColor = brand.onGradient, modifier = modifier.fillMaxWidth(), content = inner)
     }
 }
 
 @Composable
 fun Banner(text: String, tone: Tone, title: String? = null, actions: (@Composable () -> Unit)? = null) {
     val (fg, bg) = toneColors(tone)
-    Surface(color = bg, contentColor = fg, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            if (actions != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
+    val icon = when (tone) {
+        Tone.APPROVED -> Icons.Filled.CheckCircle
+        Tone.PENDING, Tone.RETURNED -> Icons.Filled.WarningAmber
+        else -> Icons.Filled.Info
+    }
+    Surface(color = bg, contentColor = fg, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (title != null) Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                if (actions != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
+            }
         }
     }
 }
@@ -334,33 +387,49 @@ fun Banner(text: String, tone: Tone, title: String? = null, actions: (@Composabl
 @Composable
 fun KeyValue(label: String, value: String?, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.42f))
-        Text(value?.takeIf { it.isNotBlank() } ?: "—", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(0.58f))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = LocalContentColor.current.copy(alpha = 0.68f), modifier = Modifier.weight(0.42f))
+        Text(value?.takeIf { it.isNotBlank() } ?: "—", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(0.58f))
     }
 }
 
 @Composable
 fun StatTile(label: String, value: String, modifier: Modifier = Modifier, tone: Tone? = null, onClick: (() -> Unit)? = null) {
-    val fg = tone?.let { toneColors(it).first } ?: MaterialTheme.colorScheme.primary
-    InfoCard(modifier = modifier, onClick = onClick) {
-        Text(value, style = MaterialTheme.typography.headlineSmall, color = fg)
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+    val (fg, bg) = tone?.let { toneColors(it) } ?: (MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer)
+    val shape = MaterialTheme.shapes.large
+    val body: @Composable () -> Unit = {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(value, style = MaterialTheme.typography.headlineMedium, color = fg)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+        }
     }
+    if (onClick != null) Surface(onClick = onClick, color = bg, shape = shape, modifier = modifier, content = body)
+    else Surface(color = bg, shape = shape, modifier = modifier, content = body)
 }
 
 @Composable
-fun ProgressLine(label: String, done: Int, total: Int, detail: String? = null) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth()) {
+fun ProgressLine(
+    label: String,
+    done: Int,
+    total: Int,
+    detail: String? = null,
+    color: Color = if (total > 0 && done >= total) AppTheme.status.approved else MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text("$done / $total", style = MaterialTheme.typography.labelLarge)
         }
         LinearProgressIndicator(
             progress = { if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth(),
-            color = if (total > 0 && done >= total) AppTheme.status.approved else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().height(8.dp),
+            color = color,
+            trackColor = trackColor,
+            strokeCap = StrokeCap.Round,
+            gapSize = 0.dp,
+            drawStopIndicator = {},
         )
-        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current.copy(alpha = 0.7f))
     }
 }
 

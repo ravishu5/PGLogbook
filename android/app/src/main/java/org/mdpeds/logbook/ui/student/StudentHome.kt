@@ -40,7 +40,10 @@ import org.mdpeds.logbook.ui.common.UiState
 import org.mdpeds.logbook.ui.common.formatDate
 import org.mdpeds.logbook.ui.common.overview
 import org.mdpeds.logbook.ui.components.Banner
+import org.mdpeds.logbook.ui.components.HeroCard
 import org.mdpeds.logbook.ui.components.InfoCard
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.graphics.Color
 import org.mdpeds.logbook.ui.components.KeyValue
 import org.mdpeds.logbook.ui.components.OfflineBanner
 import org.mdpeds.logbook.ui.components.ProgressLine
@@ -159,14 +162,19 @@ fun StudentHomeScreen() {
 @Composable
 private fun ProgrammeCard(d: StudentHomeData) {
     val o = d.overview
-    InfoCard {
-        Text(o.fullName, style = MaterialTheme.typography.titleLarge)
+    HeroCard {
+        Text(o.fullName, style = MaterialTheme.typography.headlineSmall)
         Text(
             listOfNotNull(o.batchName, o.universityRegNo?.let { "Reg. $it" }).joinToString(" · ").ifBlank { "MD Pediatrics" },
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium, color = LocalContentColor.current.copy(alpha = 0.8f),
         )
         val duration = o.durationMonths ?: 36
-        d.month?.let { ProgressLine("Programme month $it of $duration · PG Year ${o.pgYear ?: "—"}", it, duration) }
+        d.month?.let {
+            ProgressLine(
+                "Programme month $it of $duration · PG Year ${o.pgYear ?: "—"}", it, duration,
+                color = Color.White, trackColor = Color.White.copy(alpha = 0.25f),
+            )
+        }
         KeyValue("Guide", o.guideName ?: "Not assigned")
         KeyValue("Current posting", o.currentPosting)
         KeyValue("Programme", "${formatDate(o.programmeStartDate)} – ${formatDate(o.completionDate)}")

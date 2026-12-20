@@ -15,7 +15,7 @@ import javax.inject.Singleton
 
 private val Context.dataStore by preferencesDataStore(name = "user_prefs")
 
-enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ThemeMode { LIGHT, DARK, SYSTEM }
 
 /** Non-sensitive UI preferences (DataStore). */
 @Singleton
@@ -25,7 +25,7 @@ class UserPreferences @Inject constructor(@ApplicationContext private val contex
     private val remindersKey = booleanPreferencesKey("reminders_enabled")
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { p ->
-        runCatching { ThemeMode.valueOf(p[themeKey] ?: "SYSTEM") }.getOrDefault(ThemeMode.SYSTEM)
+        runCatching { ThemeMode.valueOf(p[themeKey] ?: "LIGHT") }.getOrDefault(ThemeMode.LIGHT)
     }
 
     val remindersEnabled: Flow<Boolean> = context.dataStore.data.map { it[remindersKey] ?: true }

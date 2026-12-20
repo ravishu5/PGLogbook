@@ -1,5 +1,10 @@
 package org.mdpeds.logbook.ui.nav
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -54,6 +59,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -332,18 +338,9 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet {
+                DrawerHeader(session.fullName, listOfNotNull(session.role.label, session.designation).joinToString(" · "))
+                Spacer(Modifier.height(8.dp))
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-                    Spacer(Modifier.height(16.dp))
-                    Text(session.fullName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        listOfNotNull(session.role.label, session.designation).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
                     drawer.forEach { d ->
                         NavigationDrawerItem(
                             label = { Text(d.label) },
@@ -377,7 +374,12 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                NavigationBar {
+                Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 0.dp,
+                ) {
                     tabs.forEach { t ->
                         NavigationBarItem(
                             selected = current == t.route,
@@ -390,9 +392,17 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
                                 }
                             },
                             label = { Text(t.label, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
                             modifier = Modifier.testTag("tab:${t.label}"),
                         )
                     }
+                }
                 }
             },
         ) { pad ->
@@ -465,4 +475,30 @@ private fun AppNavHost(navController: NavHostController, session: UserSession) {
 fun isTopLevel(route: String): Boolean {
     val s = appNav.session
     return remember(s, route) { bottomTabs(s).any { it.route == route } || drawerItems(s).any { it.route == route } }
+}
+
+
+/** Drawer header on the brand gradient with the user's initials. */
+@Composable
+private fun DrawerHeader(name: String, detail: String) {
+    val brand = org.mdpeds.logbook.ui.theme.AppTheme.brand
+    val initials = name.split(' ').filter { it.isNotBlank() && it.first().isLetter() && !it.endsWith('.') }
+        .let { parts -> (parts.firstOrNull()?.take(1).orEmpty() + if (parts.size > 1) parts.last().take(1) else "") }
+        .uppercase().ifBlank { "?" }
+    Box(
+        Modifier.fillMaxWidth()
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(brand.gradientStart, brand.gradientEnd)))
+            .padding(horizontal = 24.dp, vertical = 24.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Surface(shape = androidx.compose.foundation.shape.CircleShape, color = brand.onGradient.copy(alpha = 0.18f), contentColor = brand.onGradient) {
+                Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                    Text(initials, style = MaterialTheme.typography.titleLarge)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(name, style = MaterialTheme.typography.titleMedium, color = brand.onGradient, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall, color = brand.onGradient.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }

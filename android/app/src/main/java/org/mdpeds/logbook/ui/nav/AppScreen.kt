@@ -51,6 +51,7 @@ fun AppScreen(
                     }
                 },
                 actions = actions,
+                colors = org.mdpeds.logbook.ui.components.appTopBarColors(),
             )
         },
         floatingActionButton = fab,

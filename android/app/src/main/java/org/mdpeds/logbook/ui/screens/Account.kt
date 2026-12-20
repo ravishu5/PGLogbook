@@ -173,7 +173,7 @@ class ProfileViewModel @Inject constructor(
         if (update == null) message("You're on the latest version ($appVersion).")
     }
 
-    val theme = prefs.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+    val theme = prefs.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.LIGHT)
     val reminders = prefs.remindersEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, true)
     private val _pendingDrafts = MutableStateFlow(0)
     val pendingDrafts = _pendingDrafts.asStateFlow()

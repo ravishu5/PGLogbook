@@ -1,5 +1,8 @@
 package org.mdpeds.logbook.ui.auth
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -111,22 +114,38 @@ fun LoginScreen() {
 
     LaunchedEffect(vm) { vm.messages.collect { info = it } }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val brand = org.mdpeds.logbook.ui.theme.AppTheme.brand
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier.fillMaxWidth().height(300.dp)
+                .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(brand.gradientStart, brand.gradientEnd))),
+        )
         Column(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(24.dp))
-            Icon(Icons.Filled.LocalHospital, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
-            Text("MD Pediatrics PG Logbook", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(72.dp))
+            Surface(shape = MaterialTheme.shapes.large, color = Color.White, contentColor = brand.gradientStart, shadowElevation = 4.dp) {
+                Icon(Icons.Filled.LocalHospital, null, Modifier.padding(14.dp).size(40.dp))
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("MD Pediatrics PG Logbook", style = MaterialTheme.typography.headlineSmall, color = brand.onGradient, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
             Text(
                 "Competency-based logbook and academic management",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = brand.onGradient.copy(alpha = 0.85f),
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(28.dp))
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shadowElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Sign in", style = MaterialTheme.typography.titleLarge, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
@@ -151,9 +170,12 @@ fun LoginScreen() {
                 modifier = Modifier.fillMaxWidth().testTag("password"),
             )
             if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("loginError"))
-            Button(onClick = { vm.signIn(email, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("signIn")) {
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in")
+            Button(onClick = { vm.signIn(email, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp).testTag("signIn")) {
+                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text("Sign in")
             }
+            }
+            }
+            Spacer(Modifier.height(20.dp))
             Text(
                 "Accounts are created by the department. New users receive an invitation email to set their password. For sign-in problems, contact your department.",
                 style = MaterialTheme.typography.bodySmall,
@@ -161,6 +183,7 @@ fun LoginScreen() {
                 textAlign = TextAlign.Center,
             )
             if (vm.isDemo) {
+                Spacer(Modifier.height(16.dp))
                 InfoCard {
                     Text("Demo mode", style = MaterialTheme.typography.titleSmall)
                     Text("All demo accounts use the password Demo@1234. Data is kept in memory and resets when the app restarts.", style = MaterialTheme.typography.bodySmall)
@@ -173,6 +196,7 @@ fun LoginScreen() {
                     }
                 }
             }
+            Spacer(Modifier.height(24.dp))
         }
     }
 

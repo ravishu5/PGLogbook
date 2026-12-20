@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand_primary">#1565C0</color>
-    <color name="launcher_background">#1565C0</color>
+    <color name="brand_primary">#1B4F8F</color>
+    <color name="canvas">#F3F6FA</color>
+    <color name="launcher_background">#1B4F8F</color>
     <color name="launcher_foreground">#FFFFFF</color>
 </resources>
