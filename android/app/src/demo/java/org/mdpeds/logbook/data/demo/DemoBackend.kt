@@ -426,7 +426,6 @@ class DemoBackend(
 
     override suspend fun signOut() = mut { current = null }
 
-    override suspend fun sendPasswordReset(email: String) = op { Unit }
 
     override suspend fun completeAuthCallback(uri: String): UserSession =
         fail(400, "Email links are not used in demo mode. Sign in with the demo password.")

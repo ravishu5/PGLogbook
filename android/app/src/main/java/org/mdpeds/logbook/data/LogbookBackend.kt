@@ -42,8 +42,7 @@ interface LogbookBackend {
     suspend fun signIn(email: String, password: String): UserSession
     suspend fun restoreSession(): UserSession?
     suspend fun signOut()
-    suspend fun sendPasswordReset(email: String)
-    /** Handles the invite / recovery deep link (mdpeds://auth-callback#access_token=...). */
+    /** Handles the invitation deep link (mdpeds://auth-callback#access_token=...). */
     suspend fun completeAuthCallback(uri: String): UserSession
     suspend fun setPassword(newPassword: String)
 

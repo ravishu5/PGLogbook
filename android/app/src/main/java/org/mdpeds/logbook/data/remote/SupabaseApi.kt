@@ -17,9 +17,6 @@ interface SupabaseApi {
     @POST("auth/v1/token")
     suspend fun token(@Query("grant_type") grantType: String, @Body body: RequestBody): Response<ResponseBody>
 
-    @POST("auth/v1/recover")
-    suspend fun recover(@Query("redirect_to") redirectTo: String, @Body body: RequestBody): Response<ResponseBody>
-
     @PUT("auth/v1/user")
     suspend fun updateUser(@Body body: RequestBody): Response<ResponseBody>
 

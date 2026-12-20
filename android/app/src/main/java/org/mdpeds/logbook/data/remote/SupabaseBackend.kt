@@ -257,10 +257,6 @@ class SupabaseBackend(
         clearTokens()
     }
 
-    override suspend fun sendPasswordReset(email: String) {
-        call(authRequired = false) { api.recover(REDIRECT, json(buildJsonObject { put("email", email.trim()) })) }
-    }
-
     override suspend fun completeAuthCallback(uri: String): UserSession {
         val fragment = uri.substringAfter('#', "").ifEmpty { uri.substringAfter('?', "") }
         val params = fragment.split('&').mapNotNull {

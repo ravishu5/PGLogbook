@@ -77,16 +77,12 @@ class AuthViewModel @Inject constructor(repo: LogbookRepository) : BaseViewModel
         }
     }
 
-    fun sendReset(email: String) = action(success = "If an account exists for $email, a reset link has been sent.") {
-        repo.backend.sendPasswordReset(email.trim())
-    }
-
     fun setPassword(password: String, onDone: () -> Unit) = action(success = "Password set. Welcome!", onSuccess = onDone) {
         repo.backend.setPassword(password)
     }
 }
 
-/** Password policy for invitation / reset links. */
+/** Password policy for invitation links. */
 fun passwordProblem(p: String, confirm: String): String? = when {
     p.length < 8 -> "Use at least 8 characters."
     !p.any { it.isLetter() } || !p.any { it.isDigit() } -> "Use both letters and numbers."
@@ -111,7 +107,6 @@ fun LoginScreen() {
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var show by rememberSaveable { mutableStateOf(false) }
-    var forgot by rememberSaveable { mutableStateOf(false) }
     var info by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(vm) { vm.messages.collect { info = it } }
@@ -159,9 +154,8 @@ fun LoginScreen() {
             Button(onClick = { vm.signIn(email, password) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("signIn")) {
                 if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in")
             }
-            TextButton(onClick = { forgot = true }) { Text("Forgot password?") }
             Text(
-                "Accounts are created by the department. New users receive an invitation email to set their password.",
+                "Accounts are created by the department. New users receive an invitation email to set their password. For sign-in problems, contact your department.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -182,21 +176,6 @@ fun LoginScreen() {
         }
     }
 
-    if (forgot) {
-        var resetEmail by rememberSaveable { mutableStateOf(email) }
-        AlertDialog(
-            onDismissRequest = { forgot = false },
-            title = { Text("Reset password") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter your registered email. You'll receive a secure link to choose a new password.")
-                    OutlinedTextField(value = resetEmail, onValueChange = { resetEmail = it }, label = { Text("Email") }, singleLine = true)
-                }
-            },
-            confirmButton = { Button(onClick = { forgot = false; vm.sendReset(resetEmail) }, enabled = resetEmail.contains('@')) { Text("Send link") } },
-            dismissButton = { TextButton(onClick = { forgot = false }) { Text("Cancel") } },
-        )
-    }
     info?.let { text ->
         AlertDialog(onDismissRequest = { info = null }, confirmButton = { TextButton(onClick = { info = null }) { Text("OK") } }, text = { Text(text) })
     }

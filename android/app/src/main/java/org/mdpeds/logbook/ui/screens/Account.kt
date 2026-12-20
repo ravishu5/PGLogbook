@@ -194,8 +194,6 @@ class ProfileViewModel @Inject constructor(
 
     fun save(data: Map<String, String>) = action(success = "Profile updated") { repo.online { updateMyProfile(data) } }
 
-    fun resetPassword() = action(success = "Password reset email sent") { repo.backend.sendPasswordReset(repo.requireSession().email) }
-
     fun checkPending() = viewModelScope.launch { _pendingDrafts.value = repo.pendingDraftCount() }
 
     fun signOut() = viewModelScope.launch {
@@ -291,7 +289,6 @@ fun ProfileScreen() {
                     item {
                         InfoCard {
                             SectionTitle("Account")
-                            OutlinedButton(onClick = vm::resetPassword, enabled = !busy) { Text("Email me a password reset link") }
                             if (d.session.role == Role.STUDENT) OutlinedButton(onClick = { nav.open(Routes.SYNC) }) { Text("Offline drafts") }
                             Button(
                                 onClick = { vm.checkPending(); confirmSignOut = true },

@@ -22,7 +22,7 @@ sealed interface RootPhase {
     data object Starting : RootPhase
     data object SignedOut : RootPhase
     data class SignedIn(val session: UserSession) : RootPhase
-    /** Arrived through an invitation / password-reset link: the user must choose a password first. */
+    /** Arrived through an invitation link: the user must choose a password first. */
     data class SetPassword(val session: UserSession) : RootPhase
 }
 
