@@ -20,57 +20,35 @@ signing key**. The signing key is the part you must never lose.
 
 ## One-time setup
 
-### 1. Create the release signing key
-
-Run this once on your Mac and keep the file and passwords somewhere safe (a password manager, plus an
-offline backup). If the key is lost, nobody can update the installed app again without reinstalling.
+Run this once on your Mac, from the repository folder (you need the GitHub CLI signed in: `gh auth login`):
 
 ```bash
-keytool -genkeypair -v -keystore ~/pglogbook-release.jks -alias pglogbook -keyalg RSA -keysize 4096 -validity 10000
+bash scripts/setup-release-signing.sh
 ```
+
+It creates the release signing key `~/pglogbook-release.jks` with a random password, keeps the password
+in your macOS Keychain (item `pglogbook-release-keystore`), stores the key, its password and the
+Supabase settings from `android/local.properties` as GitHub Actions secrets, and adds the key to
+`android/local.properties` so local release builds are signed the same way. Running it again reuses the
+same key and refreshes the secrets.
+
+**Back up the key file and its password** (for example in your password manager, plus an offline copy).
+If either is lost, nobody can update the installed app again without uninstalling it.
+Show the password with `security find-generic-password -s pglogbook-release-keystore -w`.
 
 > **Existing installs.** The APKs shared so far (1.0.0) were signed with this Mac's debug key. Apps signed
-> with a different key cannot be updated in place, so with a new release key everyone uninstalls the old
-> app once and installs 1.1.0 from the link above. After that every update is automatic. Supabase data
-> lives on the server and is not lost, but unsynced offline drafts and the demo app's local data are.
-> If avoiding that one reinstall matters more, you can upload `~/.android/debug.keystore` as the release
-> key instead (store and key password `android`, alias `androiddebugkey`). That key was never meant for
-> releases, so treat the file as secret like any release key.
+> with a different key cannot be updated in place, so with the new release key everyone uninstalls the
+> old app once and installs the newest version from the link above. After that every update is
+> automatic. Supabase data lives on the server and is not lost, but unsynced offline drafts and the demo
+> app's local data are.
 
-### 2. Add the repository secrets
-
-GitHub ▸ repository ▸ **Settings ▸ Secrets and variables ▸ Actions ▸ New repository secret**, or with the
-GitHub CLI from the repository folder:
-
-```bash
-base64 -i ~/pglogbook-release.jks | gh secret set RELEASE_KEYSTORE_BASE64
-```
-
-```bash
-gh secret set RELEASE_STORE_PASSWORD
-```
-
-```bash
-gh secret set RELEASE_KEY_ALIAS --body pglogbook
-```
-
-```bash
-gh secret set RELEASE_KEY_PASSWORD
-```
-
-```bash
-gh secret set SUPABASE_URL
-```
-
-```bash
-gh secret set SUPABASE_ANON_KEY
-```
+### Secrets the workflow uses
 
 | Secret | Required | Purpose |
 |---|---|---|
 | `RELEASE_KEYSTORE_BASE64` | yes | The `.jks` file, base64-encoded |
 | `RELEASE_STORE_PASSWORD` | yes | Keystore password |
-| `RELEASE_KEY_ALIAS` | yes | Key alias (`pglogbook` above) |
+| `RELEASE_KEY_ALIAS` | yes | Key alias (`pglogbook`) |
 | `RELEASE_KEY_PASSWORD` | if different | Key password; defaults to the store password |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | for the production APK | Without them only the demo APK is built |
 | `GOOGLE_CLIENT_ID` | optional | Gmail one-tap sending |
@@ -94,17 +72,9 @@ Pushing a tag yourself (`git tag v1.2.0 && git push origin v1.2.0`) also release
 
 ## Building a signed release locally
 
-Add the same values to `android/local.properties` (never commit this file):
-
-```properties
-RELEASE_STORE_FILE=/Users/you/pglogbook-release.jks
-RELEASE_STORE_PASSWORD=...
-RELEASE_KEY_ALIAS=pglogbook
-RELEASE_KEY_PASSWORD=...
-```
-
-Without them, local release builds fall back to the debug key; those cannot update a phone that has
-the GitHub release installed.
+After the setup script has run, `./gradlew assembleSupabaseRelease` (from `android/`) is signed with the
+release key. Without it, local release builds fall back to the debug key; those cannot update a phone
+that has the GitHub release installed.
 
 ## What users see
 
