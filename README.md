@@ -26,7 +26,7 @@ supabase/
   migrations/            schema, helpers/triggers, RLS, RPCs, storage, reference data, views
   functions/invite-user/ Edge Function that sends invitation emails
   scripts/               generate-seed.mjs, bootstrap_hod.sql
-  tests/                 PGlite test-suite for the database (31 tests)
+  tests/                 PGlite test-suite for the database (33 tests)
 docs/                    backend setup and logbook verification
 ```
 
@@ -92,15 +92,24 @@ All demo accounts use the password **`Demo@1234`**. The login screen also offers
 * Everything faculty can do, for all residents.
 * Final monthly reviews and the annual comprehensive review.
 * Assign guides and faculty, set programme start dates, and manage users through invitations and activation.
-* Programme settings, batches, targets, competencies and academic documents.
+* Programme settings, batches and targets; add, edit and retire competencies in the master index; edit the three-year rotation plan and publish academic documents.
 * Monitoring, PDF and CSV reports, issuing and revoking certificates, and the audit log.
+
+## Releases and in-app updates
+
+GitHub Actions builds signed APKs and publishes them on the Releases page (*Actions ▸ Release APK ▸ Run workflow*).
+Installed apps check for a newer release on start and update in place, so the APK is shared only once:
+`https://github.com/ravishu5/PGLogbook/releases/latest/download/PGLogbook.apk`.
+The version lives in `android/version.properties`. One-time signing setup and the release steps are in
+[docs/RELEASES.md](docs/RELEASES.md). CI (`.github/workflows/ci.yml`) runs the unit and database tests on every push.
 
 ## Testing status
 
-* **Database:** `cd supabase/tests && npm install && node run.mjs` runs 31 end-to-end tests covering RLS, RPC workflows, validation, audit immutability, scheduling and bootstrap. All pass.
+* **Database:** `cd supabase/tests && npm install && node run.mjs` runs 33 end-to-end tests covering RLS, RPC workflows, validation, audit immutability, scheduling, reference wording, competency administration and bootstrap.
 * **Android:** there are unit tests (`src/test`, `src/testDemo`) and Compose UI tests (`src/androidTestDemo`). Run them from Android Studio or with the Gradle commands above.
 
 ## Further documentation
 
 * [docs/BACKEND_SETUP.md](docs/BACKEND_SETUP.md) explains how to create and configure the Supabase project.
 * [docs/LOGBOOK_VERIFICATION.md](docs/LOGBOOK_VERIFICATION.md) maps every section of the paper logbook to the app.
+* [docs/RELEASES.md](docs/RELEASES.md) covers versioning, signing, publishing releases and in-app updates.

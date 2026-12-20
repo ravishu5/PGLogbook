@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -313,6 +314,7 @@ fun RichMarkdownViewer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .clip(RoundedCornerShape(6.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -320,7 +322,7 @@ fun RichMarkdownViewer(
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
-                                .height(IntrinsicSize.Min)
+                                .fillMaxHeight()
                                 .background(primaryColor, RoundedCornerShape(2.dp)),
                         )
                         Spacer(Modifier.width(8.dp))

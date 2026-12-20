@@ -132,7 +132,19 @@ fun StudentHomeScreen() {
                     item {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             StatTile("Awaiting review", "${d.pendingReview}", Modifier.weight(1f), tone = Tone.PENDING, onClick = { nav.open(Routes.category(me.userId, "LOG")) })
-                            StatTile("Returned", "${d.returned.size}", Modifier.weight(1f), tone = if (d.returned.isEmpty()) null else Tone.RETURNED)
+                            StatTile(
+                                "Returned", "${d.returned.size}", Modifier.weight(1f),
+                                tone = if (d.returned.isEmpty()) null else Tone.RETURNED,
+                                onClick = d.returned.firstOrNull()?.let { r ->
+                                    {
+                                        if (d.returned.size == 1) {
+                                            nav.open(Routes.editor(r.submission.studentId, r.submission.templateCode, id = r.submission.id, period = r.submission.periodNo, slot = r.submission.slotNo))
+                                        } else {
+                                            nav.open(Routes.records(me.userId, r.submission.templateCode))
+                                        }
+                                    }
+                                },
+                            )
                             StatTile("Offline", "${d.notSynced}", Modifier.weight(1f), onClick = { nav.open(Routes.SYNC) })
                         }
                     }

@@ -1,5 +1,8 @@
 package org.mdpeds.logbook.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,8 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -28,6 +34,10 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,6 +53,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import org.mdpeds.logbook.ui.richinput.RichTextInput
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,13 +80,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import org.mdpeds.logbook.domain.model.CertificationStatus
 import org.mdpeds.logbook.domain.model.SignoffStatus
 import org.mdpeds.logbook.domain.model.SubmissionStatus
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
 import org.mdpeds.logbook.ui.common.UiState
 import org.mdpeds.logbook.ui.common.display
 import org.mdpeds.logbook.ui.common.parseDate
 import org.mdpeds.logbook.ui.theme.AppTheme
+import org.mdpeds.logbook.util.Emails
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -233,6 +249,54 @@ fun ScreenList(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit)
 @Composable
 fun CollectMessages(messages: Flow<String>, show: suspend (String) -> Unit) {
     LaunchedEffect(messages) { messages.collect { show(it) } }
+}
+
+/** Opens the device's email app for each [WelcomeEmailResult], or falls back to a copy/share dialog when unavailable. */
+@Composable
+fun WelcomeEmailHandler(emails: Flow<WelcomeEmailResult>, snackbar: SnackbarHostState? = null) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var fallback by remember { mutableStateOf<WelcomeEmailResult?>(null) }
+    LaunchedEffect(emails) {
+        emails.collect { draft ->
+            if (!Emails.compose(context, draft)) {
+                fallback = draft
+            }
+        }
+    }
+    fallback?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { fallback = null },
+            title = { Text("Send credentials email") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("No email app opened automatically. You can copy or share these login credentials:", style = MaterialTheme.typography.bodySmall)
+                    KeyValue("To", draft.to)
+                    KeyValue("Subject", draft.subject)
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = MaterialTheme.shapes.small) {
+                        SelectionContainer {
+                            Text(draft.body, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("PG Logbook Credentials", draft.body))
+                        scope.launch { snackbar?.showSnackbar("Credentials email copied") }
+                        fallback = null
+                    }) { Text("Copy") }
+                    Button(onClick = {
+                        Emails.share(context, draft)
+                        fallback = null
+                    }) { Text("Share") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { fallback = null }) { Text("Close") } },
+        )
+    }
 }
 
 @Composable
@@ -408,6 +472,40 @@ fun TextInput(
         keyboardType = keyboardType,
         minLines = minLines,
         enableRichToolbar = enableRichToolbar,
+    )
+}
+
+/** Password input with show/hide toggle. */
+@Composable
+fun PasswordInput(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    error: String? = null,
+    supporting: String? = null,
+    enabled: Boolean = true,
+) {
+    var visible by rememberSaveable { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = true,
+        enabled = enabled,
+        isError = error != null,
+        supportingText = (error ?: supporting)?.let { { Text(it) } },
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    if (visible) "Hide password" else "Show password",
+                )
+            }
+        },
+        modifier = modifier.fillMaxWidth().testTag("input:$label"),
     )
 }
 

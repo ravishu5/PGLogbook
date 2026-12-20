@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,13 +36,17 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.mdpeds.logbook.data.Loaded
 import org.mdpeds.logbook.data.LogbookRepository
 import org.mdpeds.logbook.domain.logic.ReferenceData
+import org.mdpeds.logbook.domain.logic.objectList
+import org.mdpeds.logbook.domain.logic.string
+import org.mdpeds.logbook.domain.logic.stringList
+import org.mdpeds.logbook.domain.model.Role
 import org.mdpeds.logbook.domain.model.AcademicDocument
 import org.mdpeds.logbook.ui.common.LoadViewModel
+import org.mdpeds.logbook.ui.common.UiState
 import org.mdpeds.logbook.ui.common.formatDate
 import org.mdpeds.logbook.ui.components.CollectMessages
 import org.mdpeds.logbook.ui.components.InfoCard
@@ -88,23 +94,19 @@ class DocumentsViewModel @Inject constructor(
     }
 }
 
-private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.content
-private fun JsonObject.strings(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList()
-private fun JsonObject.objects(key: String): List<JsonObject> = (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
-
 private fun documentTable(doc: AcademicDocument, ref: ReferenceData): Pair<List<String>, List<List<String>>> {
     val c = doc.content ?: JsonObject(emptyMap())
-    return when (c.str("type")) {
+    return when (c.string("type")) {
         "ROTATION_PLAN" -> listOf("Year", "Area", "Duration", "Focus") to
-            c.objects("rows").map { listOf(it.str("year").orEmpty(), it.str("area").orEmpty(), it.str("duration").orEmpty(), it.str("focus").orEmpty()) }
+            c.objectList("rows").map { listOf(it.string("year").orEmpty(), it.string("area").orEmpty(), it.string("duration").orEmpty(), it.string("focus").orEmpty()) }
         "COMPETENCY_INDEX" -> listOf("Code", "Competency", "Domain", "Progression") to
             ref.competencies.filter { it.active }.map { listOf(it.code, it.title, it.domain, it.progression) }
         "TARGETS" -> listOf("Target", "Minimum", "Notes") to
-            ref.targets.filter { it.category == c.str("category") }.map { listOf(it.label, it.targetValue.toString(), it.notes.orEmpty()) }
-        else -> listOf("Section", "Content") to c.objects("sections").map { s ->
-            val body = (s.strings("paragraphs") + s.strings("bullets").map { "• $it" } +
+            ref.targets.filter { it.category == c.string("category") }.map { listOf(it.label, it.targetValue.toString(), it.notes.orEmpty()) }
+        else -> listOf("Section", "Content") to c.objectList("sections").map { s ->
+            val body = (s.stringList("paragraphs") + s.stringList("bullets").map { "• $it" } +
                 ((s["table"] as? JsonArray)?.mapNotNull { r -> (r as? JsonArray)?.joinToString(" — ") { it.jsonPrimitive.content } } ?: emptyList()))
-            listOf(s.str("heading").orEmpty(), body.joinToString("\n"))
+            listOf(s.string("heading").orEmpty(), body.joinToString("\n"))
         }
     }
 }
@@ -153,7 +155,8 @@ fun DocumentScreen(code: String) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     CollectMessages(vm.messages) { nav.snackbar.showSnackbar(it) }
     FileEventsHandler(vm.files)
-    val doc = (state as? org.mdpeds.logbook.ui.common.UiState.Ready)?.value?.documents?.firstOrNull { it.code == code }
+    val isHod = nav.session.role == Role.HOD
+    val doc = (state as? UiState.Ready)?.value?.documents?.firstOrNull { it.code == code }
     AppScreen(doc?.title ?: "Document", subtitle = doc?.let { "Version ${it.versionNo}" }) { pad ->
         Box(Modifier.padding(pad)) {
             StateContent(state, onRetry = { vm.refresh() }) { ref ->
@@ -167,31 +170,40 @@ fun DocumentScreen(code: String) {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (d.storagePath != null) Button(onClick = { vm.openPdf(d) }, enabled = !busy) { Text("Open published PDF") }
-                            if (d.content != null) androidx.compose.material3.OutlinedButton(onClick = { vm.exportStructured(d, ref) }, enabled = !busy) { Text("Export PDF") }
+                            if (d.content != null) OutlinedButton(onClick = { vm.exportStructured(d, ref) }, enabled = !busy) { Text("Export PDF") }
+                            if (isHod) when (d.content?.string("type")) {
+                                "ROTATION_PLAN" -> OutlinedButton(onClick = { nav.open(Routes.ROTATION_EDITOR) }, modifier = Modifier.testTag("editRotation")) {
+                                    Icon(Icons.Filled.Edit, null); Text("Edit")
+                                }
+                                "COMPETENCY_INDEX" -> OutlinedButton(onClick = { nav.open(Routes.admin("COMPETENCIES")) }, modifier = Modifier.testTag("editCompetencies")) {
+                                    Icon(Icons.Filled.Edit, null); Text("Edit")
+                                }
+                                else -> Unit
+                            }
                         }
                     }
                     val c = d.content
                     if (c != null) {
-                        when (c.str("type")) {
+                        when (c.string("type")) {
                             "ROTATION_PLAN" -> {
-                                c.objects("rows").groupBy { it.str("year").orEmpty() }.forEach { (year, rows) ->
+                                c.objectList("rows").groupBy { it.string("year").orEmpty() }.forEach { (year, rows) ->
                                     item(key = "y:$year") {
                                         InfoCard {
                                             SectionTitle(year)
                                             rows.forEach { r ->
-                                                Text(r.str("area").orEmpty(), style = MaterialTheme.typography.titleSmall)
-                                                Text("${r.str("duration").orEmpty()} · ${r.str("focus").orEmpty()}", style = MaterialTheme.typography.bodySmall)
+                                                Text(r.string("area").orEmpty(), style = MaterialTheme.typography.titleSmall)
+                                                Text("${r.string("duration").orEmpty()} · ${r.string("focus").orEmpty()}", style = MaterialTheme.typography.bodySmall)
                                             }
                                         }
                                     }
                                 }
-                                val pr = c.objects("monthlyPriorities")
+                                val pr = c.objectList("monthlyPriorities")
                                 if (pr.isNotEmpty()) item(key = "pr") {
                                     InfoCard {
                                         SectionTitle("Month-wise priorities")
                                         pr.forEach { p ->
-                                            Text("${p.str("year")} · Months ${p.str("fromMonth")}–${p.str("toMonth")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                            Text(p.str("priority").orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                                            Text("${p.string("year")} · Months ${p.string("fromMonth")}–${p.string("toMonth")}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                            Text(p.string("priority").orEmpty(), style = MaterialTheme.typography.bodyMedium)
                                         }
                                     }
                                 }
@@ -216,7 +228,7 @@ fun DocumentScreen(code: String) {
                             "TARGETS" -> {
                                 item(key = "t") {
                                     InfoCard {
-                                        ref.targets.filter { it.category == c.str("category") }.sortedBy { it.sortOrder }.forEach { t ->
+                                        ref.targets.filter { it.category == c.string("category") }.sortedBy { it.sortOrder }.forEach { t ->
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(t.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                                                 Text("${t.targetValue}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -227,7 +239,7 @@ fun DocumentScreen(code: String) {
                                     }
                                 }
                                 listOf("distribution" to "Distribution", "guidance" to "Documentation guidance").forEach { (k, title) ->
-                                    val lines = c.strings(k)
+                                    val lines = c.stringList(k)
                                     if (lines.isNotEmpty()) item(key = k) {
                                         InfoCard {
                                             SectionTitle(title)
@@ -238,12 +250,12 @@ fun DocumentScreen(code: String) {
                                 notes(c)
                             }
                             else -> {
-                                c.objects("sections").forEachIndexed { i, s ->
+                                c.objectList("sections").forEachIndexed { i, s ->
                                     item(key = "s$i") {
                                         InfoCard {
-                                            s.str("heading")?.let { SectionTitle(it) }
-                                            s.strings("paragraphs").forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                                            s.strings("bullets").forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                                            s.string("heading")?.let { SectionTitle(it) }
+                                            s.stringList("paragraphs").forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                                            s.stringList("bullets").forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
                                             (s["table"] as? JsonArray)?.forEach { row ->
                                                 val cells = (row as? JsonArray)?.map { it.jsonPrimitive.content } ?: return@forEach
                                                 Row {
@@ -258,7 +270,7 @@ fun DocumentScreen(code: String) {
                             }
                         }
                     }
-                    d.notes?.let { item(key = "pubnotes") { Text("Publication note: $it", style = MaterialTheme.typography.bodySmall) } }
+                    if (isHod) d.notes?.let { item(key = "pubnotes") { Text("Version note (visible to HOD only): $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                 }
             }
         }
@@ -266,7 +278,7 @@ fun DocumentScreen(code: String) {
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.notes(c: JsonObject) {
-    val n = c.strings("notes")
+    val n = c.stringList("notes")
     if (n.isNotEmpty()) item(key = "notes") {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             n.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

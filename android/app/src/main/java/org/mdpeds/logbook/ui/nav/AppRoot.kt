@@ -113,6 +113,8 @@ import org.mdpeds.logbook.ui.hod.HodHomeScreen
 import org.mdpeds.logbook.ui.hod.InvitationsScreen
 import org.mdpeds.logbook.ui.hod.MonitoringScreen
 import org.mdpeds.logbook.ui.hod.ReportsScreen
+import org.mdpeds.logbook.ui.hod.RotationPlanEditorScreen
+import org.mdpeds.logbook.ui.update.UpdatePrompt
 import org.mdpeds.logbook.ui.screens.AuditScreen
 import org.mdpeds.logbook.ui.screens.CertificateScreen
 import org.mdpeds.logbook.ui.screens.DocumentScreen
@@ -136,10 +138,16 @@ fun AppRoot(launchRequests: StateFlow<LaunchRequest?>, onConsumed: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(request) {
-        val r = request
-        if (r is LaunchRequest.AuthCallback) {
-            root.completeAuthCallback(r.uri)
-            onConsumed()
+        when (val r = request) {
+            is LaunchRequest.AuthCallback -> {
+                root.completeAuthCallback(r.uri)
+                onConsumed()
+            }
+            is LaunchRequest.GmailOAuthCallback -> {
+                root.completeGmailOAuthCallback(r.uri)
+                onConsumed()
+            }
+            else -> Unit
         }
     }
     LaunchedEffect(Unit) { root.messages.collect { snackbar.showSnackbar(it) } }
@@ -161,6 +169,7 @@ fun AppRoot(launchRequests: StateFlow<LaunchRequest?>, onConsumed: () -> Unit) {
                     snackbar = snackbar,
                 )
             }
+            if (phase != RootPhase.Starting) UpdatePrompt()
         }
     }
 }
@@ -268,11 +277,10 @@ private fun NavBackStackEntry.concreteRoute(): String? {
     return r
 }
 
-private fun NavHostController.openTab(route: String) {
+private fun NavHostController.openTopLevel(route: String) {
     navigate(route) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
+        popUpTo(graph.findStartDestination().id) { inclusive = false }
         launchSingleTop = true
-        restoreState = true
     }
 }
 
@@ -349,7 +357,7 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
                             },
                             onClick = {
                                 scope.launch { drawerState.close() }
-                                if (tabs.any { it.route == d.route }) navController.openTab(d.route) else nav.open(d.route)
+                                navController.openTopLevel(d.route)
                             },
                             modifier = Modifier.testTag("drawer:${d.label}"),
                         )
@@ -358,8 +366,8 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
                     NavigationDrawerItem(
                         label = { Text("Account & sign out") },
                         icon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
-                        selected = false,
-                        onClick = { scope.launch { drawerState.close() }; nav.open(Routes.PROFILE) },
+                        selected = current == Routes.PROFILE,
+                        onClick = { scope.launch { drawerState.close() }; navController.openTopLevel(Routes.PROFILE) },
                     )
                     Spacer(Modifier.height(16.dp))
                 }
@@ -373,7 +381,7 @@ private fun MainShell(session: UserSession, openNotifications: Boolean, onConsum
                     tabs.forEach { t ->
                         NavigationBarItem(
                             selected = current == t.route,
-                            onClick = { navController.openTab(t.route) },
+                            onClick = { navController.openTopLevel(t.route) },
                             icon = {
                                 if (t.route == Routes.HOME && unread > 0) {
                                     BadgedBox(badge = { Badge { Text("$unread") } }) { Icon(t.icon, null) }
@@ -412,15 +420,22 @@ private fun AppNavHost(navController: NavHostController, session: UserSession) {
             }
         }
         composable(Routes.STUDENTS) { StudentsScreen() }
-        composable(Routes.QUEUE) { ReviewQueueScreen(assessmentsOnly = false) }
-        composable(Routes.ASSESSMENTS) { ReviewQueueScreen(assessmentsOnly = true) }
-        composable(Routes.MONITORING) { MonitoringScreen() }
+        composable("${Routes.QUEUE}?filter={filter}", listOf(opt("filter"))) {
+            ReviewQueueScreen(assessmentsOnly = false, initialFilter = it.arg("filter"))
+        }
+        composable("${Routes.ASSESSMENTS}?filter={filter}", listOf(opt("filter"))) {
+            ReviewQueueScreen(assessmentsOnly = true, initialFilter = it.arg("filter"))
+        }
+        composable("${Routes.MONITORING}?watch={watch}", listOf(opt("watch"))) {
+            MonitoringScreen(initialWatch = it.arg("watch"))
+        }
         composable(Routes.PROFILE) { ProfileScreen() }
         composable(Routes.DOCUMENTS) { DocumentsScreen() }
         composable(Routes.NOTIFICATIONS) { NotificationsScreen() }
         composable(Routes.FACULTY) { FacultyManagementScreen() }
         composable(Routes.INVITATIONS) { InvitationsScreen() }
-        composable(Routes.ADMIN) { AdminScreen() }
+        composable("${Routes.ADMIN}?tab={tab}", listOf(opt("tab"))) { AdminScreen(initialTab = it.arg("tab")) }
+        composable(Routes.ROTATION_EDITOR) { RotationPlanEditorScreen() }
         composable(Routes.REPORTS) { ReportsScreen() }
         composable(Routes.SYNC) { SyncScreen() }
         composable("category/{studentId}/{category}", listOf(str("studentId"), str("category"))) {

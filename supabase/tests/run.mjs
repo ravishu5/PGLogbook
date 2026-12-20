@@ -491,6 +491,37 @@ await test('Settings: HOD-only, unknown keys rejected', async () => {
   assert.equal(s.institution_name, 'Govt Medical College');
 });
 
+console.log('Reference administration');
+await test('Production wording: no suggested/advisory text in reference data', async () => {
+  const docs = (await db.query(`select d.title, d.description, v.content::text c from academic_documents d
+                                  join document_versions v on v.document_id = d.id and v.published`)).rows;
+  assert.ok(docs.length >= 5);
+  for (const d of docs) assert.ok(!/suggested|copyrighted/i.test(`${d.title} ${d.description} ${d.c}`), d.title);
+  const bad = (await db.query(`select count(*)::int n from targets where notes ilike '%suggested%' or notes like '%?%'`)).rows[0].n;
+  assert.equal(bad, 0);
+  assert.equal((await db.query(`select count(*)::int n from competencies where progression <> 'PS → PI'`)).rows[0].n, 0);
+});
+
+await test('HOD adds and retires competencies; residents in training get the sign-off', async () => {
+  await rejects(as(ids.f1, `select * from add_competency('PG-PED-23', 'Palliative care', 'Professionalism')`), /PT403/);
+  await rejects(as(HOD, `select * from add_competency('PG-PED-01', 'Dup', 'Core clinical')`), /PT409/);
+  await rejects(as(HOD, `select * from add_competency('!', 'Bad', 'Core clinical')`), /PT422/);
+  const c = await one(HOD, `select * from add_competency('pg-ped-23', 'Pediatric palliative care', 'Professionalism')`);
+  assert.equal(c.code, 'PG-PED-23');
+  assert.equal(c.progression, 'PS → PI');
+  const has = async (sid) => (await db.query(`select count(*)::int n from competency_signoffs where student_id = $1 and competency_code = 'PG-PED-23'`, [sid])).rows[0].n;
+  assert.equal(await has(ids.a), 1);
+  const certified = (await db.query(`select student_id from certificates where status = 'ISSUED'`)).rows.map((r) => r.student_id);
+  for (const sid of certified) assert.equal(await has(sid), 0, 'certified resident unaffected');
+  assert.equal((await as(ids.a, `select * from competencies where code = 'PG-PED-23'`)).length, 1);
+  await one(HOD, `select * from set_competency_active('PG-PED-23', false)`);
+  assert.equal((await one(HOD, `select active from competencies where code = 'PG-PED-23'`)).active, false);
+  await one(HOD, `select * from set_competency_active('PG-PED-23', true)`);
+  assert.equal(await has(ids.a), 1);
+  await rejects(as(HOD, `select * from set_competency_active('NOPE', false)`), /PT404/);
+  await one(HOD, `select * from set_competency_active('PG-PED-23', false)`);
+});
+
 await test('Bootstrap script provisions the first HOD on sign-up', async () => {
   await db.exec(readFileSync(join(here, '..', 'scripts', 'bootstrap_hod.sql'), 'utf8'));
   const id = await signUp('hod@your-college.edu');

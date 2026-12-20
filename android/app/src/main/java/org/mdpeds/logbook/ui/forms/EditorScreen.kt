@@ -187,23 +187,35 @@ fun EditorScreen(studentId: String, code: String, id: String?, period: Int?, slo
             title = "Delete draft?", message = "This unsubmitted draft will be permanently deleted.", confirm = "Delete",
             onDismiss = { ask = Ask.NONE }, onConfirm = vm::discardDraft,
         )
-        Ask.LEAVE -> AlertDialog(
-            onDismissRequest = { ask = Ask.NONE },
-            title = { Text("Unsaved changes") },
-            text = { Text("You have changes that haven't been saved.") },
-            confirmButton = {
-                Button(onClick = {
-                    ask = Ask.NONE
-                    if (data?.mode == EditorMode.STUDENT_EDIT) vm.saveStudent(submit = false)
-                }, enabled = data?.mode == EditorMode.STUDENT_EDIT) { Text("Save draft") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { ask = Ask.NONE; nav.back() }) { Text("Discard") }
-                    TextButton(onClick = { ask = Ask.NONE }) { Text("Keep editing") }
-                }
-            },
-        )
+        Ask.LEAVE -> {
+            val canSaveDraft = data?.mode == EditorMode.STUDENT_EDIT ||
+                (data?.mode == EditorMode.ANNUAL_EDIT && data.submission?.status != SubmissionStatus.COMPLETED)
+            AlertDialog(
+                onDismissRequest = { ask = Ask.NONE },
+                title = { Text("Unsaved changes") },
+                text = { Text("You have changes that haven't been saved.") },
+                confirmButton = {
+                    if (canSaveDraft) {
+                        Button(onClick = {
+                            ask = Ask.NONE
+                            when (data.mode) {
+                                EditorMode.STUDENT_EDIT -> vm.saveStudent(submit = false)
+                                EditorMode.ANNUAL_EDIT -> vm.saveAnnual(submit = false, reason = null)
+                                else -> Unit
+                            }
+                        }) { Text("Save draft") }
+                    } else {
+                        TextButton(onClick = { ask = Ask.NONE }) { Text("Keep editing") }
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = { ask = Ask.NONE; nav.back() }) { Text("Discard") }
+                        if (canSaveDraft) TextButton(onClick = { ask = Ask.NONE }) { Text("Keep editing") }
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -253,7 +265,7 @@ private fun Banners(d: EditorData, vm: EditorViewModel) {
     }
     if (d.template.category == TemplateCategory.MONTHLY && d.period != null) {
         val pr = d.reference.monthlyPriorities.filter { it.covers(d.period) }
-        if (pr.isNotEmpty()) Banner(pr.joinToString("\n") { it.priority }, Tone.DRAFT, title = "Suggested priorities for this month")
+        if (pr.isNotEmpty()) Banner(pr.joinToString("\n") { it.priority }, Tone.DRAFT, title = "Priorities for this month")
     }
     d.template.notice?.let { Banner(it, Tone.DRAFT) }
     d.template.ratingHelp?.let { if (d.mode != EditorMode.READ_ONLY) Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

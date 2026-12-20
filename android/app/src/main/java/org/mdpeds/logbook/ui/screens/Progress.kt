@@ -54,7 +54,6 @@ import org.mdpeds.logbook.ui.common.UiState
 import org.mdpeds.logbook.ui.common.enumLabel
 import org.mdpeds.logbook.ui.common.formatDateTime
 import org.mdpeds.logbook.ui.common.overview
-import org.mdpeds.logbook.ui.components.Banner
 import org.mdpeds.logbook.ui.components.CollectMessages
 import org.mdpeds.logbook.ui.components.EmptyState
 import org.mdpeds.logbook.ui.components.FilterRow
@@ -77,14 +76,14 @@ private fun UiState<*>.isOffline() = (this as? UiState.Ready<*>)?.offline == tru
 
 // ================================================================== targets
 
-data class TargetsData(val name: String, val progress: List<TargetProgress>, val disclaimer: String?)
+data class TargetsData(val name: String, val progress: List<TargetProgress>)
 
 @HiltViewModel
 class TargetsViewModel @Inject constructor(repo: LogbookRepository) : LoadViewModel<String, TargetsData>(repo) {
     override suspend fun load(args: String): Loaded<TargetsData> {
         val ov = runCatching { repo.overview(args).value.fullName }.getOrDefault("")
         val p = repo.cached("targets:$args", ListSerializer(TargetProgress.serializer())) { repo.backend.targetProgress(args) }
-        return Loaded(TargetsData(ov, p.value.sortedBy { it.sortOrder }, repo.reference().targetsDisclaimer), p.offline)
+        return Loaded(TargetsData(ov, p.value.sortedBy { it.sortOrder }), p.offline)
     }
 }
 
@@ -99,7 +98,6 @@ fun TargetsScreen(studentId: String) {
             StateContent(state, onRetry = { vm.refresh() }) { d ->
                 ScreenList {
                     if (state.isOffline()) item { OfflineBanner() }
-                    d.disclaimer?.let { item { Banner(it, Tone.DRAFT, title = "Suggested departmental targets") } }
                     item { FilterRow(listOf(TargetCategory.EXPOSURE to "Clinical exposure", TargetCategory.PROCEDURE to "Procedures"), tab) { tab = it } }
                     val list = d.progress.filter { it.category == tab }
                     if (list.isEmpty()) item { EmptyState("No targets configured") }
@@ -110,7 +108,7 @@ fun TargetsScreen(studentId: String) {
                     }
                     item {
                         Text(
-                            "Only faculty-verified entries count towards a target. Targets are a guide to breadth of training, not a pass mark.",
+                            "Only faculty-verified entries count towards a target.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -356,7 +354,7 @@ data class AuditData(val entries: List<AuditEntry>, val names: Map<String, Strin
 class AuditViewModel @Inject constructor(repo: LogbookRepository) : LoadViewModel<String, AuditData>(repo) {
     override suspend fun load(args: String): Loaded<AuditData> {
         val studentId = args.ifBlank { null }
-        val list = repo.online { auditLog(studentId) }
+        val list = repo.backend.auditLog(studentId)
         val names = runCatching { repo.backend.studentOverviews().associate { it.studentId to it.fullName } }.getOrDefault(emptyMap())
         return fresh(AuditData(list.sortedByDescending { it.at }, names))
     }

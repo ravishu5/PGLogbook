@@ -243,7 +243,6 @@ data class Target(
 
 @Serializable
 data class TargetsFile(
-    val disclaimer: String? = null,
     val exposure: List<AssetTarget>,
     val procedures: List<AssetTarget>,
 )
@@ -615,6 +614,34 @@ data class Attachment(
     @SerialName("size_bytes") val sizeBytes: Long? = null,
     @SerialName("created_at") val createdAt: String? = null,
 )
+
+@Serializable
+data class WelcomeEmailResult(
+    val to: String,
+    val subject: String,
+    val body: String,
+    @SerialName("sent_by_server") val sentByServer: Boolean = false,
+)
+
+@Serializable
+data class SmtpConfig(
+    val host: String = "",
+    val port: Int = 465,
+    val username: String = "",
+    val password: String = "",
+    val fromEmail: String = "",
+    val security: String = "SSL",
+    val oauthRefreshToken: String = "",
+) {
+    val isGmailOAuth: Boolean
+        get() = oauthRefreshToken.isNotBlank() && username.isNotBlank()
+
+    val isConfigured: Boolean
+        get() = isGmailOAuth || (host.isNotBlank() && port in 1..65535 && username.isNotBlank() && password.isNotBlank())
+
+    val effectiveFrom: String
+        get() = fromEmail.trim().ifBlank { username.trim() }
+}
 
 /** Error raised by any backend; [code] follows HTTP semantics (400, 401, 403, 404, 409, 422, 0 = network). */
 class BackendException(val code: Int, override val message: String) : Exception(message) {

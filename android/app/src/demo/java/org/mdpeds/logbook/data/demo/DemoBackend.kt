@@ -1,8 +1,11 @@
 package org.mdpeds.logbook.data.demo
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -13,12 +16,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.mdpeds.logbook.data.LogbookBackend
 import org.mdpeds.logbook.domain.logic.AccessPolicy
+import org.mdpeds.logbook.domain.logic.AppJson
 import org.mdpeds.logbook.domain.logic.CertificationPolicy
 import org.mdpeds.logbook.domain.logic.FormValidator
 import org.mdpeds.logbook.domain.logic.ProgrammeTimeline
 import org.mdpeds.logbook.domain.logic.ReferenceData
 import org.mdpeds.logbook.domain.logic.Relation
 import org.mdpeds.logbook.domain.logic.TargetEngine
+import org.mdpeds.logbook.domain.logic.WelcomeEmailFormatter
 import org.mdpeds.logbook.domain.model.AcademicDocument
 import org.mdpeds.logbook.domain.model.AppNotification
 import org.mdpeds.logbook.domain.model.Assignment
@@ -56,27 +61,32 @@ import org.mdpeds.logbook.domain.model.TargetProgress
 import org.mdpeds.logbook.domain.model.Template
 import org.mdpeds.logbook.domain.model.TemplateCategory
 import org.mdpeds.logbook.domain.model.UserSession
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
+import java.io.File
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
 /**
- * In-memory backend for the demo flavor and tests. It enforces the same role-based rules, workflow
+ * Local backend for the demo flavor and tests. It enforces the same role-based rules, workflow
  * transitions, validation, notifications and audit trail as the Supabase RPCs, so the app behaves
- * identically. Data is reset when the app process restarts.
+ * identically. When [stateFile] is provided, all state mutations persist across app restarts.
  */
 class DemoBackend(
     private val reference: ReferenceData,
     private val clock: Clock = Clock.systemDefaultZone(),
     private val latencyMs: Long = 0,
     seed: Boolean = true,
+    private val stateFile: File? = null,
 ) : LogbookBackend {
 
     override val isDemo = true
 
+    @Serializable
     private class DemoUser(
         val id: String,
         var email: String,
@@ -90,6 +100,7 @@ class DemoBackend(
         val createdAt: String,
     )
 
+    @Serializable
     private class StudentProfile(
         var regNo: String?,
         var institution: String?,
@@ -97,9 +108,43 @@ class DemoBackend(
         var batchId: String?,
         var guideId: String?,
         var currentPosting: String?,
+        var pgYearOverride: Int? = null,
     )
 
     private class Enrolment(var start: LocalDate, var duration: Int, var status: String = "ACTIVE")
+
+    @Serializable
+    private data class EnrolmentRecord(val start: String, val duration: Int, val status: String = "ACTIVE")
+
+    @Serializable
+    private data class NotificationRecord(val recipientId: String, val notification: AppNotification)
+
+    @Serializable
+    private data class DemoStateSnapshot(
+        val version: Int = 1,
+        val users: Map<String, DemoUser> = emptyMap(),
+        val students: Map<String, StudentProfile> = emptyMap(),
+        val enrolments: Map<String, EnrolmentRecord> = emptyMap(),
+        val assignments: List<Assignment> = emptyList(),
+        val invitations: List<Invitation> = emptyList(),
+        val batches: List<Batch> = emptyList(),
+        val settings: InstitutionSettings = InstitutionSettings(),
+        val competencies: List<Competency> = emptyList(),
+        val targets: List<Target> = emptyList(),
+        val documents: List<AcademicDocument> = emptyList(),
+        val submissions: Map<String, Submission> = emptyMap(),
+        val deleted: Set<String> = emptySet(),
+        val signoffs: Map<String, Signoff> = emptyMap(),
+        val certificates: List<Certificate> = emptyList(),
+        val feedback: List<FeedbackEntry> = emptyList(),
+        val audit: List<AuditEntry> = emptyList(),
+        val notifications: List<NotificationRecord> = emptyList(),
+        val attachments: List<Attachment> = emptyList(),
+        val filesBase64: Map<String, String> = emptyMap(),
+        val certificateSeq: Int = 0,
+        val auditSeq: Long = 0L,
+        val currentUserId: String? = null,
+    )
 
     private val mutex = Mutex()
     private val users = linkedMapOf<String, DemoUser>()
@@ -125,15 +170,106 @@ class DemoBackend(
     private var auditSeq = 0L
     private var current: DemoUser? = null
 
+    private var isSeeding = false
+
     init {
-        if (seed) DemoSeed(this).run()
+        if (!loadState() && seed) {
+            isSeeding = true
+            try {
+                DemoSeed(this).run()
+            } finally {
+                isSeeding = false
+            }
+            persistState()
+        }
+    }
+
+    // ================================================================ persistence
+
+    private fun loadState(): Boolean {
+        val file = stateFile ?: return false
+        if (!file.exists()) return false
+        return runCatching {
+            val snap = AppJson.decodeFromString(DemoStateSnapshot.serializer(), file.readText())
+            users.clear(); users.putAll(snap.users)
+            students.clear(); students.putAll(snap.students)
+            enrolments.clear()
+            snap.enrolments.forEach { (id, r) ->
+                enrolments[id] = Enrolment(LocalDate.parse(r.start), r.duration, r.status)
+            }
+            assignments.clear(); assignments += snap.assignments
+            invitations.clear(); invitations += snap.invitations
+            batches.clear(); batches += snap.batches
+            settings = snap.settings
+            if (snap.competencies.isNotEmpty()) { competencies.clear(); competencies += snap.competencies }
+            if (snap.targets.isNotEmpty()) { targets.clear(); targets += snap.targets }
+            if (snap.documents.isNotEmpty()) { documents.clear(); documents += snap.documents }
+            submissions.clear(); submissions.putAll(snap.submissions)
+            deleted.clear(); deleted += snap.deleted
+            signoffs.clear(); signoffs.putAll(snap.signoffs)
+            certificates.clear(); certificates += snap.certificates
+            feedback.clear(); feedback += snap.feedback
+            audit.clear(); audit += snap.audit
+            notifications.clear()
+            snap.notifications.forEach { notifications += it.recipientId to it.notification }
+            attachments.clear(); attachments += snap.attachments
+            files.clear()
+            val decoder = Base64.getDecoder()
+            snap.filesBase64.forEach { (k, v) -> files[k] = decoder.decode(v) }
+            certificateSeq = snap.certificateSeq
+            auditSeq = snap.auditSeq
+            current = snap.currentUserId?.let { users[it] }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun persistState() {
+        val file = stateFile ?: return
+        val encoder = Base64.getEncoder()
+        val snap = DemoStateSnapshot(
+            users = users.toMap(),
+            students = students.toMap(),
+            enrolments = enrolments.mapValues { (_, e) -> EnrolmentRecord(e.start.toString(), e.duration, e.status) },
+            assignments = assignments.toList(),
+            invitations = invitations.toList(),
+            batches = batches.toList(),
+            settings = settings,
+            competencies = competencies.toList(),
+            targets = targets.toList(),
+            documents = documents.toList(),
+            submissions = submissions.toMap(),
+            deleted = deleted.toSet(),
+            signoffs = signoffs.toMap(),
+            certificates = certificates.toList(),
+            feedback = feedback.toList(),
+            audit = audit.toList(),
+            notifications = notifications.map { (r, n) -> NotificationRecord(r, n) },
+            attachments = attachments.toList(),
+            filesBase64 = files.mapValues { (_, bytes) -> encoder.encodeToString(bytes) },
+            certificateSeq = certificateSeq,
+            auditSeq = auditSeq,
+            currentUserId = current?.id,
+        )
+        file.parentFile?.mkdirs()
+        val encoded = AppJson.encodeToString(DemoStateSnapshot.serializer(), snap)
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText(encoded)
+        if (!tmp.renameTo(file)) {
+            file.writeText(encoded)
+            tmp.delete()
+        }
     }
 
     // ================================================================ plumbing
 
+    /** Runs one backend call under the lock, off the caller's (usually the main) thread: calls may serialise and write state. */
     private suspend fun <T> op(block: () -> T): T = mutex.withLock {
-        if (latencyMs > 0) delay(latencyMs)
-        block()
+        if (!isSeeding && latencyMs > 0) delay(latencyMs)
+        withContext(Dispatchers.IO) { block() }
+    }
+
+    private suspend fun <T> mut(block: () -> T): T = op {
+        block().also { persistState() }
     }
 
     private fun fail(code: Int, message: String): Nothing = throw BackendException(code, message)
@@ -259,7 +395,7 @@ class DemoBackend(
 
     // ================================================================ authentication
 
-    override suspend fun signIn(email: String, password: String): UserSession = op {
+    override suspend fun signIn(email: String, password: String): UserSession = mut {
         val e = email.trim().lowercase(Locale.ROOT)
         var u = users.values.firstOrNull { it.email == e }
         if (u == null) {
@@ -288,14 +424,14 @@ class DemoBackend(
 
     override suspend fun restoreSession(): UserSession? = op { current?.takeIf { it.active }?.let(::sessionOf) }
 
-    override suspend fun signOut() = op { current = null }
+    override suspend fun signOut() = mut { current = null }
 
     override suspend fun sendPasswordReset(email: String) = op { Unit }
 
     override suspend fun completeAuthCallback(uri: String): UserSession =
         fail(400, "Email links are not used in demo mode. Sign in with the demo password.")
 
-    override suspend fun setPassword(newPassword: String) = op {
+    override suspend fun setPassword(newPassword: String) = mut {
         if (newPassword.length < 8) fail(422, "Password must be at least 8 characters")
         me().password = newPassword
     }
@@ -342,7 +478,7 @@ class DemoBackend(
             enrolmentStatus = e?.status,
             completionDate = e?.let { ProgrammeTimeline.completionDate(it.start, it.duration).toString() },
             currentMonth = month,
-            pgYear = month?.let { ProgrammeTimeline.pgYear(it) },
+            pgYear = sp.pgYearOverride ?: month?.let { ProgrammeTimeline.pgYear(it) },
             myAssignmentRole = mine,
             monthlyCompleted = subs.count { it.templateCode == "MONTHLY" && it.status == SubmissionStatus.COMPLETED },
             monthlyOverdueOrOpen = subs.count {
@@ -399,7 +535,7 @@ class DemoBackend(
         s
     }
 
-    override suspend fun saveSubmission(request: SaveRequest): Submission = op {
+    override suspend fun saveSubmission(request: SaveRequest): Submission = mut {
         val u = requireRole(Role.STUDENT)
         val t = template(request.templateCode)
         if (t.category == TemplateCategory.ANNUAL) fail(403, "Annual comprehensive reviews are completed by faculty only")
@@ -445,13 +581,13 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun submitSubmission(id: String, expectedVersion: Int?): Submission = op {
+    override suspend fun submitSubmission(id: String, expectedVersion: Int?): Submission = mut {
         val u = requireRole(Role.STUDENT)
         val row = liveSubmission(id)
         if (row.studentId != u.id) fail(403, "You can only submit your own records")
         val t = template(row.templateCode)
         if (t.category == TemplateCategory.ANNUAL) fail(403, "Annual comprehensive reviews are completed by faculty only")
-        if (row.status == SubmissionStatus.SUBMITTED || row.status == SubmissionStatus.FACULTY_REVIEW_PENDING) return@op row
+        if (row.status == SubmissionStatus.SUBMITTED || row.status == SubmissionStatus.FACULTY_REVIEW_PENDING) return@mut row
         if (row.status != SubmissionStatus.DRAFT && row.status != SubmissionStatus.RETURNED) fail(409, "Record cannot be submitted while ${row.status.name}")
         checkVersion(expectedVersion, row.version)
         if (t.category == TemplateCategory.MONTHLY) assertMonthOpen(u.id, row.periodNo)
@@ -469,7 +605,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun deleteDraft(id: String) = op {
+    override suspend fun deleteDraft(id: String) = mut {
         val u = requireRole(Role.STUDENT)
         val row = submissions[id]?.takeIf { it.studentId == u.id } ?: fail(404, "Record not found")
         if (!AccessPolicy.canDiscardDraft(row)) fail(403, "Only unsubmitted additional drafts can be discarded")
@@ -478,7 +614,7 @@ class DemoBackend(
         audit("DISCARD_DRAFT", "submission", id, u.id)
     }
 
-    override suspend fun reviewSubmission(id: String, action: ReviewAction, facultyData: Map<String, String>, comment: String?, expectedVersion: Int?): Submission = op {
+    override suspend fun reviewSubmission(id: String, action: ReviewAction, facultyData: Map<String, String>, comment: String?, expectedVersion: Int?): Submission = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         val row = liveSubmission(id)
         if (!canReview(row.studentId)) fail(403, "You are not assigned to this student")
@@ -526,7 +662,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun hodReviewSubmission(id: String, hodData: Map<String, String>, expectedVersion: Int?): Submission = op {
+    override suspend fun hodReviewSubmission(id: String, hodData: Map<String, String>, expectedVersion: Int?): Submission = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         val row = liveSubmission(id)
         val t = template(row.templateCode)
@@ -545,7 +681,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun reopenSubmission(id: String, reason: String): Submission = op {
+    override suspend fun reopenSubmission(id: String, reason: String): Submission = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         if (reason.isBlank()) fail(422, "A reason is required")
         val row = liveSubmission(id)
@@ -561,7 +697,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun correctReview(id: String, facultyData: Map<String, String>, reason: String): Submission = op {
+    override suspend fun correctReview(id: String, facultyData: Map<String, String>, reason: String): Submission = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         if (reason.isBlank()) fail(422, "A correction reason is required")
         val row = liveSubmission(id)
@@ -579,7 +715,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun saveAnnualReview(studentId: String, year: Int, data: Map<String, String>, submit: Boolean, reason: String?, expectedVersion: Int?): Submission = op {
+    override suspend fun saveAnnualReview(studentId: String, year: Int, data: Map<String, String>, submit: Boolean, reason: String?, expectedVersion: Int?): Submission = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         if (!canReview(studentId)) fail(403, "You are not assigned to this student")
         val t = template("ANNUAL_REVIEW")
@@ -647,7 +783,7 @@ class DemoBackend(
         attachments.filter { it.submissionId == submissionId }
     }
 
-    override suspend fun uploadAttachment(studentId: String, submissionId: String, fileName: String, mimeType: String, bytes: ByteArray): Attachment = op {
+    override suspend fun uploadAttachment(studentId: String, submissionId: String, fileName: String, mimeType: String, bytes: ByteArray): Attachment = mut {
         val u = requireRole(Role.STUDENT)
         val s = submissions[submissionId]
         if (s == null || s.studentId != u.id || studentId != u.id || s.id in deleted || !s.status.isStudentEditable) {
@@ -677,11 +813,11 @@ class DemoBackend(
         signoffs.values.filter { it.studentId == studentId }.sortedBy { order[it.competencyCode] ?: 999 }
     }
 
-    override suspend fun requestSignoff(code: String, note: String?): Signoff = op {
+    override suspend fun requestSignoff(code: String, note: String?): Signoff = mut {
         val u = requireRole(Role.STUDENT)
         val row = signoffs.values.firstOrNull { it.studentId == u.id && it.competencyCode == code } ?: fail(404, "Competency not found")
         if (row.status == SignoffStatus.APPROVED) fail(409, "Competency already approved")
-        if (row.status == SignoffStatus.AWAITING_APPROVAL) return@op row
+        if (row.status == SignoffStatus.AWAITING_APPROVAL) return@mut row
         val saved = row.copy(status = SignoffStatus.AWAITING_APPROVAL, studentNote = note, version = row.version + 1, updatedAt = now())
         signoffs[row.id] = saved
         audit("SIGNOFF_REQUEST", "competency_signoff", row.id, u.id)
@@ -689,7 +825,7 @@ class DemoBackend(
         saved
     }
 
-    override suspend fun facultySignoff(studentId: String, code: String, action: SignoffAction, comment: String?, expectedVersion: Int?): Signoff = op {
+    override suspend fun facultySignoff(studentId: String, code: String, action: SignoffAction, comment: String?, expectedVersion: Int?): Signoff = mut {
         val u = requireRole(Role.FACULTY, Role.HOD)
         if (!canReview(studentId)) fail(403, "You are not assigned to this student")
         val row = signoffs.values.firstOrNull { it.studentId == studentId && it.competencyCode == code } ?: fail(404, "Competency not found")
@@ -811,7 +947,7 @@ class DemoBackend(
         certificates.firstOrNull { it.studentId == studentId && it.status == "ISSUED" }
     }
 
-    override suspend fun issueCertificate(studentId: String) = op {
+    override suspend fun issueCertificate(studentId: String) = mut {
         val u = requireRole(Role.HOD)
         val state = certificationState(studentId)
         if (state.status == CertificationStatus.CERTIFICATE_ISSUED) fail(409, "A certificate has already been issued")
@@ -819,7 +955,7 @@ class DemoBackend(
         issueInternal(studentId, u)
     }
 
-    override suspend fun revokeCertificate(studentId: String, reason: String) = op {
+    override suspend fun revokeCertificate(studentId: String, reason: String) = mut {
         requireRole(Role.HOD)
         if (reason.isBlank()) fail(422, "A reason is required")
         certificates.replaceAll {
@@ -853,7 +989,7 @@ class DemoBackend(
         notifications.filter { it.first == u.id }.map { it.second }.sortedByDescending { it.createdAt }
     }
 
-    override suspend fun markNotificationsRead(ids: List<String>?) = op {
+    override suspend fun markNotificationsRead(ids: List<String>?) = mut {
         val u = me()
         val t = now()
         notifications.replaceAll { (r, n) ->
@@ -882,10 +1018,10 @@ class DemoBackend(
         invitations.sortedByDescending { it.createdAt }
     }
 
-    override suspend fun createInvitation(request: InvitationRequest): Invitation = op {
+    override suspend fun createInvitation(request: InvitationRequest): Invitation = mut {
         val u = requireRole(Role.HOD)
         val email = request.email.trim().lowercase(Locale.ROOT)
-        if (!Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email)) fail(422, "A valid email address is required")
+        if (!EMAIL.matches(email)) fail(422, "A valid email address is required")
         if (request.fullName.isBlank()) fail(422, "Full name is required")
         if (request.role == Role.STUDENT && request.programmeStartDate.isNullOrBlank()) fail(422, "Programme start date is required for students")
         if (request.guideId != null && users[request.guideId]?.let { it.role != Role.STUDENT && it.active } != true) fail(422, "Guide must be an active faculty member")
@@ -898,13 +1034,13 @@ class DemoBackend(
         inv
     }
 
-    override suspend fun revokeInvitation(id: String) = op {
+    override suspend fun revokeInvitation(id: String) = mut {
         requireRole(Role.HOD)
         invitations.replaceAll { if (it.id == id && it.status == "PENDING") it.copy(status = "REVOKED") else it }
         audit("INVITE_REVOKE", "invitation", id, null)
     }
 
-    override suspend fun assignFaculty(studentId: String, facultyId: String, role: String) = op {
+    override suspend fun assignFaculty(studentId: String, facultyId: String, role: String) = mut {
         requireRole(Role.HOD)
         if (role !in AssignmentRole.all) fail(422, "Invalid assignment role")
         if (studentId !in students) fail(404, "Student not found")
@@ -916,19 +1052,34 @@ class DemoBackend(
         notify(facultyId, "New student assigned", "${users[studentId]?.fullName} has been assigned to you.", "ASSIGNMENT", null, null, studentId)
     }
 
-    override suspend fun unassignFaculty(studentId: String, facultyId: String) = op {
+    override suspend fun unassignFaculty(studentId: String, facultyId: String) = mut {
         requireRole(Role.HOD)
         assignments.replaceAll { if (it.studentId == studentId && it.facultyId == facultyId && it.active) it.copy(active = false) else it }
         students[studentId]?.let { if (it.guideId == facultyId) it.guideId = null }
         audit("UNASSIGN_FACULTY", "faculty_assignment", facultyId, studentId)
     }
 
-    override suspend fun updateStudentDetails(studentId: String, data: Map<String, String?>) = op {
+    override suspend fun updateStudentDetails(studentId: String, data: Map<String, String?>) = mut {
         requireRole(Role.HOD)
-        val allowed = setOf("full_name", "university_reg_no", "institution", "university", "batch_id", "current_posting")
+        val allowed = setOf("full_name", "email", "password", "university_reg_no", "institution", "university", "batch_id", "current_posting", "pg_year")
         data.keys.firstOrNull { it !in allowed }?.let { fail(422, "Field \"$it\" cannot be updated here") }
         val sp = students[studentId] ?: fail(404, "Student not found")
-        data["full_name"]?.let { users.getValue(studentId).fullName = it }
+        val u = users.getValue(studentId)
+        data["full_name"]?.let {
+            val clean = it.trim()
+            if (clean.isBlank()) fail(422, "Full name is required")
+            u.fullName = clean
+        }
+        data["email"]?.takeIf { it.isNotBlank() }?.let {
+            val cleanEmail = it.trim().lowercase(Locale.ROOT)
+            if (!EMAIL.matches(cleanEmail)) fail(422, "A valid email address is required")
+            if (users.values.any { other -> other.id != studentId && other.email == cleanEmail }) fail(409, "An account with this email already exists")
+            u.email = cleanEmail
+        }
+        data["password"]?.takeIf { it.isNotBlank() }?.let { pw ->
+            if (pw.length < 6) fail(422, "Password must be at least 6 characters")
+            u.password = pw
+        }
         if ("university_reg_no" in data) {
             val reg = data["university_reg_no"]?.takeIf { it.isNotBlank() }
             if (reg != null && students.any { (id, s) -> id != studentId && s.regNo == reg }) fail(409, "University registration number already in use")
@@ -938,10 +1089,38 @@ class DemoBackend(
         if ("university" in data) sp.university = data["university"]
         if ("batch_id" in data) sp.batchId = data["batch_id"]?.takeIf { it.isNotBlank() }
         if ("current_posting" in data) sp.currentPosting = data["current_posting"]
+        if ("pg_year" in data) {
+            val rawYear = data["pg_year"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawYear == null) {
+                sp.pgYearOverride = null
+            } else {
+                val targetYear = rawYear.toIntOrNull()
+                if (targetYear == null || targetYear !in 1..3) fail(422, "PG year must be 1, 2, or 3")
+                val e = enrolments[studentId]
+                val dur = e?.duration ?: settings.programmeDurationMonths
+                val today = today()
+                val progMonth = e?.let { ProgrammeTimeline.programmeMonth(it.start, today) } ?: 0
+                val curMonth = minOf(progMonth, dur)
+                val monthInYear = if (curMonth <= 0) 0 else (curMonth - 1) % 12
+                val desiredMonth = minOf((targetYear - 1) * 12 + 1 + monthInYear, dur)
+                val newStart = if (e != null && curMonth in 1..dur && progMonth == curMonth) {
+                    e.start.minusMonths((desiredMonth - curMonth).toLong())
+                } else {
+                    today.minusMonths((desiredMonth - 1).toLong())
+                }
+                if (e == null) {
+                    enrolments[studentId] = Enrolment(newStart, dur)
+                } else {
+                    e.start = newStart
+                }
+                provision(studentId)
+                sp.pgYearOverride = null
+            }
+        }
         audit("UPDATE_STUDENT", "student_profile", studentId, studentId)
     }
 
-    override suspend fun setProgrammeStart(studentId: String, start: String, durationMonths: Int?, reason: String) = op {
+    override suspend fun setProgrammeStart(studentId: String, start: String, durationMonths: Int?, reason: String) = mut {
         requireRole(Role.HOD)
         if (reason.isBlank()) fail(422, "A reason is required for changing the programme start date")
         val date = runCatching { LocalDate.parse(start) }.getOrElse { fail(422, "Start date is required") }
@@ -958,7 +1137,7 @@ class DemoBackend(
             "Your official programme start date is now ${date.format(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH))}.", "PROGRAMME", null, null, studentId)
     }
 
-    override suspend fun upsertBatch(id: String?, name: String, academicYear: String, intakeDate: String?): Batch = op {
+    override suspend fun upsertBatch(id: String?, name: String, academicYear: String, intakeDate: String?): Batch = mut {
         requireRole(Role.HOD)
         if (name.isBlank() || academicYear.isBlank()) fail(422, "Batch name and academic year are required")
         if (batches.any { it.name == name.trim() && it.id != id }) fail(409, "A batch with this name already exists")
@@ -968,7 +1147,7 @@ class DemoBackend(
         b
     }
 
-    override suspend fun updateSettings(data: JsonObject): InstitutionSettings = op {
+    override suspend fun updateSettings(data: JsonObject): InstitutionSettings = mut {
         requireRole(Role.HOD)
         val allowed = setOf("institution_name", "department_name", "university_name", "dean_name", "dean_title", "programme_duration_months",
             "allow_future_months", "require_programme_completion", "monthly_hod_review_required", "auto_issue_certificate", "certificate_prefix")
@@ -994,7 +1173,7 @@ class DemoBackend(
         settings
     }
 
-    override suspend fun setTarget(key: String, value: Int, notes: String?): Target = op {
+    override suspend fun setTarget(key: String, value: Int, notes: String?): Target = mut {
         requireRole(Role.HOD)
         if (value <= 0) fail(422, "Target value must be a positive number")
         val i = targets.indexOfFirst { it.key == key }
@@ -1005,7 +1184,7 @@ class DemoBackend(
         t
     }
 
-    override suspend fun updateCompetency(code: String, title: String, domain: String, progression: String?): Competency = op {
+    override suspend fun updateCompetency(code: String, title: String, domain: String, progression: String?): Competency = mut {
         requireRole(Role.HOD)
         val i = competencies.indexOfFirst { it.code == code }
         if (i < 0) fail(404, "Competency not found")
@@ -1016,7 +1195,45 @@ class DemoBackend(
         c
     }
 
-    override suspend fun publishDocument(code: String, content: JsonObject?, pdf: ByteArray?, fileName: String?, notes: String?): AcademicDocument = op {
+    override suspend fun allCompetencies(): List<Competency> = op { requireRole(Role.HOD); competencies.sortedBy { it.sortOrder } }
+
+    override suspend fun addCompetency(code: String, title: String, domain: String, progression: String?): Competency = mut {
+        requireRole(Role.HOD)
+        val clean = code.trim().uppercase(Locale.ROOT)
+        if (!COMPETENCY_CODE.matches(clean)) fail(422, "Code must be 2–32 letters, digits, dots, dashes or underscores")
+        if (title.isBlank() || domain.isBlank()) fail(422, "Title and domain are required")
+        if (competencies.any { it.code == clean }) fail(409, "A competency with this code already exists")
+        val c = Competency(clean, title.trim(), domain.trim(), progression?.trim()?.ifBlank { null } ?: "PS → PI",
+            sortOrder = (competencies.maxOfOrNull { it.sortOrder } ?: 0) + 1)
+        competencies += c
+        addSignoffsForActiveResidents(clean)
+        audit("COMPETENCY_ADD", "competency", clean, null)
+        c
+    }
+
+    override suspend fun setCompetencyActive(code: String, active: Boolean): Competency = mut {
+        requireRole(Role.HOD)
+        val i = competencies.indexOfFirst { it.code == code }
+        if (i < 0) fail(404, "Competency not found")
+        val c = competencies[i].copy(active = active)
+        competencies[i] = c
+        if (active) addSignoffsForActiveResidents(code)
+        audit(if (active) "COMPETENCY_RESTORE" else "COMPETENCY_RETIRE", "competency", code, null)
+        c
+    }
+
+    /** Residents still in training: active enrolment and no issued certificate. */
+    private fun addSignoffsForActiveResidents(code: String) {
+        val certified = certificates.filter { it.status == "ISSUED" }.map { it.studentId }.toSet()
+        enrolments.filter { (sid, e) -> e.status == "ACTIVE" && sid !in certified }.keys.forEach { sid ->
+            if (signoffs.values.none { it.studentId == sid && it.competencyCode == code }) {
+                val id = uuid()
+                signoffs[id] = Signoff(id, sid, code, updatedAt = now())
+            }
+        }
+    }
+
+    override suspend fun publishDocument(code: String, content: JsonObject?, pdf: ByteArray?, fileName: String?, notes: String?): AcademicDocument = mut {
         requireRole(Role.HOD)
         if (content == null && pdf == null) fail(422, "Provide document content or an uploaded file")
         val i = documents.indexOfFirst { it.code == code }
@@ -1032,23 +1249,155 @@ class DemoBackend(
 
     override suspend fun downloadDocumentFile(storagePath: String): ByteArray = op { me(); files[storagePath] ?: fail(404, "File not found") }
 
-    override suspend fun setUserActive(userId: String, active: Boolean) = op {
+    override suspend fun setUserActive(userId: String, active: Boolean) = mut {
         val u = requireRole(Role.HOD)
         if (userId == u.id) fail(422, "You cannot deactivate your own account")
         users[userId]?.active = active
         audit(if (active) "ACTIVATE_USER" else "DEACTIVATE_USER", "profile", userId, userId.takeIf { it in students })
     }
 
-    override suspend fun updateFacultyProfile(facultyId: String, designation: String?, unit: String?, isUnitHead: Boolean) = op {
+    override suspend fun updateFacultyProfile(facultyId: String, fullName: String, email: String?, designation: String?, unit: String?, isUnitHead: Boolean) = mut {
         requireRole(Role.HOD)
         val f = users[facultyId]?.takeIf { it.role != Role.STUDENT } ?: fail(404, "Faculty member not found")
+        val cleanName = fullName.trim()
+        if (cleanName.isBlank()) fail(422, "Full name is required")
+        email?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            val cleanEmail = raw.lowercase(Locale.ROOT)
+            if (!EMAIL.matches(cleanEmail)) fail(422, "A valid email address is required")
+            if (users.values.any { it.id != facultyId && it.email == cleanEmail }) fail(409, "An account with this email already exists")
+            f.email = cleanEmail
+        }
+        f.fullName = cleanName
         f.designation = designation
         f.unit = unit
         f.isUnitHead = isUnitHead
         audit("UPDATE_FACULTY", "faculty_profile", facultyId, null)
     }
 
-    override suspend fun updateMyProfile(data: Map<String, String>) = op {
+    override suspend fun addFaculty(name: String, email: String, password: String, designation: String?, unit: String?, isUnitHead: Boolean): StaffMember = mut {
+        requireRole(Role.HOD)
+        val cleanEmail = email.trim().lowercase(Locale.ROOT)
+        if (!EMAIL.matches(cleanEmail)) fail(422, "A valid email address is required")
+        if (name.isBlank()) fail(422, "Full name is required")
+        if (password.length < 6) fail(422, "Password must be at least 6 characters")
+        if (users.values.any { it.email == cleanEmail }) fail(409, "An account with this email already exists")
+        val id = uuid()
+        val user = DemoUser(
+            id = id,
+            email = cleanEmail,
+            password = password,
+            fullName = name.trim(),
+            role = Role.FACULTY,
+            designation = designation?.trim()?.ifBlank { null },
+            active = true,
+            unit = unit?.trim()?.ifBlank { null },
+            isUnitHead = isUnitHead,
+            createdAt = now(),
+        )
+        users[id] = user
+        audit("ADD_FACULTY", "faculty", id, null)
+        StaffMember(id, user.fullName, user.email, Role.FACULTY, user.designation, user.active, user.unit, user.isUnitHead)
+    }
+
+    override suspend fun removeFaculty(facultyId: String) = mut {
+        val me = requireRole(Role.HOD)
+        if (facultyId == me.id) fail(400, "You cannot remove yourself")
+        users[facultyId]?.takeIf { it.role != Role.STUDENT } ?: fail(404, "Faculty member not found")
+        users.remove(facultyId)
+        assignments.removeAll { it.facultyId == facultyId }
+        students.values.forEach { if (it.guideId == facultyId) it.guideId = null }
+        invitations.replaceAll { if (it.guideId == facultyId) it.copy(guideId = null) else it }
+        submissions.replaceAll { _, s -> if (s.assessorId == facultyId && s.status.isStudentEditable) s.copy(assessorId = null) else s }
+        notifications.removeAll { it.first == facultyId }
+        audit("REMOVE_FACULTY", "faculty", facultyId, null)
+    }
+
+    override suspend fun addStudent(
+        name: String,
+        email: String,
+        password: String,
+        regNo: String,
+        batchId: String?,
+        startDate: String,
+        guideId: String?,
+        currentPosting: String?,
+    ): StudentOverview = mut {
+        requireRole(Role.HOD)
+        val cleanEmail = email.trim().lowercase(Locale.ROOT)
+        if (!EMAIL.matches(cleanEmail)) fail(422, "A valid email address is required")
+        if (name.isBlank()) fail(422, "Full name is required")
+        if (password.length < 6) fail(422, "Password must be at least 6 characters")
+        if (users.values.any { it.email == cleanEmail }) fail(409, "An account with this email already exists")
+        val cleanReg = regNo.trim().ifBlank { null }
+        if (cleanReg != null && students.values.any { it.regNo == cleanReg }) fail(409, "University registration number already in use")
+        if (guideId != null && users[guideId]?.let { it.role != Role.STUDENT && it.active } != true) fail(422, "Guide must be an active faculty member")
+        val parsedStart = runCatching { LocalDate.parse(startDate.trim()) }.getOrElse { fail(422, "Invalid programme start date") }
+
+        val id = uuid()
+        val user = DemoUser(
+            id = id,
+            email = cleanEmail,
+            password = password,
+            fullName = name.trim(),
+            role = Role.STUDENT,
+            designation = "PG Resident",
+            active = true,
+            createdAt = now(),
+        )
+        users[id] = user
+        students[id] = StudentProfile(cleanReg, settings.institutionName, settings.universityName, batchId, guideId, currentPosting?.trim()?.ifBlank { null })
+        enrolments[id] = Enrolment(parsedStart, settings.programmeDurationMonths)
+        guideId?.let { assignments += Assignment(uuid(), id, it, AssignmentRole.GUIDE, true, now()) }
+        provision(id)
+        audit("ADD_STUDENT", "student", id, id)
+        overview(id)
+    }
+
+    override suspend fun removeStudent(studentId: String) = mut {
+        requireRole(Role.HOD)
+        if (studentId !in students) fail(404, "Student not found")
+        users.remove(studentId)
+        students.remove(studentId)
+        enrolments.remove(studentId)
+        assignments.removeAll { it.studentId == studentId }
+        submissions.values.filter { it.studentId == studentId }.map { it.id }.forEach {
+            submissions.remove(it)
+            deleted += it
+        }
+        signoffs.values.filter { it.studentId == studentId }.map { it.id }.forEach { signoffs.remove(it) }
+        certificates.removeAll { it.studentId == studentId }
+        notifications.removeAll { it.first == studentId || it.second.studentId == studentId }
+        feedback.removeAll { it.studentId == studentId }
+        attachments.filter { it.studentId == studentId }.forEach { files.remove(it.storagePath) }
+        attachments.removeAll { it.studentId == studentId }
+        audit("REMOVE_STUDENT", "student", studentId, studentId)
+    }
+
+    override suspend fun sendWelcomeEmail(toEmail: String, fullName: String, role: Role, password: String): WelcomeEmailResult = mut {
+        requireRole(Role.HOD)
+        val draft = WelcomeEmailFormatter.format(
+            toEmail = toEmail,
+            fullName = fullName,
+            role = role,
+            password = password,
+            institutionName = settings.institutionName,
+            departmentName = settings.departmentName,
+        )
+        val recipient = users.values.firstOrNull { it.email.equals(draft.to, ignoreCase = true) }
+        notify(
+            recipient?.id,
+            "Welcome to MD Pediatrics PG Logbook",
+            "Your ${role.label} account (${draft.to}) is ready.",
+            "WELCOME_EMAIL",
+            null,
+            null,
+            recipient?.id?.takeIf { it in students },
+        )
+        audit("WELCOME_EMAIL", "profile", recipient?.id, recipient?.id?.takeIf { it in students })
+        draft
+    }
+
+    override suspend fun updateMyProfile(data: Map<String, String>) = mut {
         val u = me()
         for (k in data.keys) {
             if (u.role == Role.STUDENT && k != "current_posting") fail(403, "Students cannot change \"$k\"; contact the HOD")
@@ -1116,5 +1465,7 @@ class DemoBackend(
 
     companion object {
         const val DEMO_PASSWORD = "Demo@1234"
+        private val EMAIL = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+        private val COMPETENCY_CODE = Regex("^[A-Z0-9][A-Z0-9._-]{1,31}$")
     }
 }

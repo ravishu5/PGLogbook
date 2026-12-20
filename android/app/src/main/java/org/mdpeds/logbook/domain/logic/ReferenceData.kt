@@ -3,10 +3,7 @@ package org.mdpeds.logbook.domain.logic
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.mdpeds.logbook.domain.model.AcademicDocument
 import org.mdpeds.logbook.domain.model.CompetenciesFile
 import org.mdpeds.logbook.domain.model.Competency
@@ -33,12 +30,11 @@ data class ReferenceData(
     val roleOptions: List<Option>,
     val competencies: List<Competency>,
     val targets: List<Target>,
-    val targetsDisclaimer: String?,
     val documents: List<AcademicDocument>,
 ) {
     fun template(code: String): Template? = templates.firstOrNull { it.code == code }
 
-    /** Suggested monthly priorities from the rotation plan appendix (month range → priority text). */
+    /** Month-wise priorities from the rotation plan (month range → priority text). */
     val monthlyPriorities: List<MonthlyPriority> by lazy { monthlyPrioritiesOf(documents) }
 
     companion object {
@@ -57,7 +53,6 @@ data class ReferenceData(
                 roleOptions = t.roleOptions,
                 competencies = c.competencies.mapIndexed { i, x -> x.copy(sortOrder = i + 1) },
                 targets = targets,
-                targetsDisclaimer = g.disclaimer,
                 documents = d.documents.sortedBy { it.sortOrder }.map {
                     AcademicDocument(it.code, it.title, it.description, it.sortOrder, 1, it.content, null, null, null, "Initial institutional version")
                 },
@@ -71,16 +66,8 @@ data class ReferenceData(
                 levelRemarks?.let { "Level/remarks: $it" },
             ).joinToString("; ").ifEmpty { null }
 
-        fun monthlyPrioritiesOf(documents: List<AcademicDocument>): List<MonthlyPriority> {
-            val content = documents.firstOrNull { it.code == "ROTATION_PLAN" }?.content ?: return emptyList()
-            val arr = content["monthlyPriorities"] as? JsonArray ?: return emptyList()
-            return arr.mapNotNull { el ->
-                val o = el as? JsonObject ?: return@mapNotNull null
-                val from = o["fromMonth"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                val to = o["toMonth"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
-                MonthlyPriority(o["year"]?.jsonPrimitive?.content.orEmpty(), from, to, o["priority"]?.jsonPrimitive?.content.orEmpty())
-            }
-        }
+        fun monthlyPrioritiesOf(documents: List<AcademicDocument>): List<MonthlyPriority> =
+            documents.firstOrNull { it.code == RotationPlan.TYPE }?.content?.let { RotationPlan.from(it).priorities } ?: emptyList()
     }
 }
 
@@ -108,16 +95,9 @@ object OptionsResolver {
 }
 
 fun JsonObject.stringList(key: String): List<String> =
-    (this[key] as? JsonArray)?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } ?: emptyList()
+    (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList()
 
 fun JsonObject.objectList(key: String): List<JsonObject> =
     (this[key] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
 
-fun JsonObject.string(key: String): String? = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
-
-@Suppress("unused")
-internal fun JsonObject.arrayOfArrays(key: String): List<List<String>> =
-    (this[key] as? JsonArray)?.map { row -> row.jsonArray.map { it.jsonPrimitive.content } } ?: emptyList()
-
-@Suppress("unused")
-internal fun JsonObject.child(key: String): JsonObject? = this[key]?.jsonObject
+fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.content

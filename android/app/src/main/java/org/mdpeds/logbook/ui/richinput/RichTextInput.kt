@@ -88,19 +88,25 @@ fun RichTextInput(
     var tfv by remember {
         mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
     }
+    var lastPropValue by remember { mutableStateOf(value) }
+    var pendingText by remember { mutableStateOf<String?>(null) }
 
-    // Keep tfv in sync when value changes externally
-    LaunchedEffect(value) {
-        if (value != tfv.text) {
-            val newCursor = tfv.selection.start.coerceIn(0, value.length)
-            tfv = TextFieldValue(text = value, selection = TextRange(newCursor))
+    // Keep tfv in sync when value changes externally, without clobbering in-flight typing.
+    if (pendingText != null) {
+        if (value == pendingText) {
+            pendingText = null
         }
+    } else if (value != lastPropValue && value != tfv.text) {
+        val newCursor = tfv.selection.start.coerceIn(0, value.length)
+        tfv = TextFieldValue(text = value, selection = TextRange(newCursor))
     }
+    lastPropValue = value
 
     var isPreviewMode by remember { mutableStateOf(false) }
 
     fun updateTextAndSelection(newText: String, newCursor: Int) {
         val safeCursor = newCursor.coerceIn(0, newText.length)
+        pendingText = if (newText != value) newText else null
         tfv = TextFieldValue(text = newText, selection = TextRange(safeCursor))
         onChange(newText)
     }
@@ -208,6 +214,9 @@ fun RichTextInput(
                     OutlinedTextField(
                         value = tfv,
                         onValueChange = { newTfv ->
+                            if (newTfv.text != tfv.text) {
+                                pendingText = if (newTfv.text != value) newTfv.text else null
+                            }
                             tfv = newTfv
                             onChange(newTfv.text)
                         },

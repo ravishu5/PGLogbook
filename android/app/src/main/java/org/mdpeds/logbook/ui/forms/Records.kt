@@ -331,7 +331,7 @@ private fun MonthlyList(data: RecordsData, studentId: String, toast: (String) ->
     ScreenList {
         item {
             InfoCard {
-                Text("Programme month $current of $duration · PG Year ${ProgrammeTimeline.pgYear(current)}", style = MaterialTheme.typography.titleSmall)
+                Text("Programme month $current of $duration · PG Year ${data.overview?.pgYear ?: ProgrammeTimeline.pgYear(current)}", style = MaterialTheme.typography.titleSmall)
                 ProgressLine("Monthly assessments completed", completed, duration)
                 Text("Months open on their start date. Future months stay locked.", style = MaterialTheme.typography.bodySmall)
             }

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
@@ -29,6 +30,7 @@ import org.mdpeds.logbook.BuildConfig
 import org.mdpeds.logbook.data.LogbookBackend
 import org.mdpeds.logbook.data.local.SecureSessionStore
 import org.mdpeds.logbook.domain.logic.AppJson
+import org.mdpeds.logbook.domain.logic.WelcomeEmailFormatter
 import org.mdpeds.logbook.domain.model.AcademicDocument
 import org.mdpeds.logbook.domain.model.AppNotification
 import org.mdpeds.logbook.domain.model.Assignment
@@ -57,6 +59,7 @@ import org.mdpeds.logbook.domain.model.Target
 import org.mdpeds.logbook.domain.model.TargetProgress
 import org.mdpeds.logbook.domain.model.Template
 import org.mdpeds.logbook.domain.model.UserSession
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
 import retrofit2.Response
 import retrofit2.Retrofit
 import java.io.IOException
@@ -70,6 +73,7 @@ import java.util.concurrent.TimeUnit
  */
 class SupabaseBackend(
     private val store: SecureSessionStore,
+    private val http: OkHttpClient = OkHttpClient(),
     private val baseUrl: String = BuildConfig.SUPABASE_URL,
     private val anonKey: String = BuildConfig.SUPABASE_ANON_KEY,
 ) : LogbookBackend {
@@ -93,7 +97,7 @@ class SupabaseBackend(
             }
             chain.proceed(req.build())
         }
-        val client = OkHttpClient.Builder()
+        val client = http.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
@@ -588,6 +592,21 @@ class SupabaseBackend(
         Competency.serializer(),
     )
 
+    override suspend fun allCompetencies(): List<Competency> =
+        select("competencies", Competency.serializer(), "order" to "sort_order")
+
+    override suspend fun addCompetency(code: String, title: String, domain: String, progression: String?): Competency = rpcOne(
+        "add_competency",
+        buildJsonObject { put("p_code", code); put("p_title", title); put("p_domain", domain); put("p_progression", progression) },
+        Competency.serializer(),
+    )
+
+    override suspend fun setCompetencyActive(code: String, active: Boolean): Competency = rpcOne(
+        "set_competency_active",
+        buildJsonObject { put("p_code", code); put("p_active", active) },
+        Competency.serializer(),
+    )
+
     override suspend fun publishDocument(code: String, content: JsonObject?, pdf: ByteArray?, fileName: String?, notes: String?): AcademicDocument {
         var path: String? = null
         if (pdf != null) {
@@ -611,9 +630,11 @@ class SupabaseBackend(
         rpc("set_user_active", buildJsonObject { put("p_user", userId); put("p_active", active) })
     }
 
-    override suspend fun updateFacultyProfile(facultyId: String, designation: String?, unit: String?, isUnitHead: Boolean) {
+    override suspend fun updateFacultyProfile(facultyId: String, fullName: String, email: String?, designation: String?, unit: String?, isUnitHead: Boolean) {
         rpc("update_faculty_profile", buildJsonObject {
             put("p_faculty", facultyId)
+            put("p_full_name", fullName.trim())
+            put("p_email", email?.trim())
             put("p_designation", designation)
             put("p_unit", unit)
             put("p_is_unit_head", isUnitHead)
@@ -623,6 +644,84 @@ class SupabaseBackend(
     override suspend fun updateMyProfile(data: Map<String, String>) {
         rpc("update_my_profile", buildJsonObject { put("p_data", stringMap(data)) })
         session?.let { s -> data["designation"]?.let { loadProfile(s.userId) } }
+    }
+
+    override suspend fun addFaculty(name: String, email: String, password: String, designation: String?, unit: String?, isUnitHead: Boolean): StaffMember {
+        return rpcOne(
+            "add_faculty",
+            buildJsonObject {
+                put("p_name", name.trim())
+                put("p_email", email.trim())
+                put("p_password", password)
+                put("p_designation", designation)
+                put("p_unit", unit)
+                put("p_is_unit_head", isUnitHead)
+            },
+            StaffMember.serializer(),
+        )
+    }
+
+    override suspend fun removeFaculty(facultyId: String) {
+        rpc("remove_faculty", buildJsonObject { put("p_faculty", facultyId) })
+    }
+
+    override suspend fun addStudent(
+        name: String,
+        email: String,
+        password: String,
+        regNo: String,
+        batchId: String?,
+        startDate: String,
+        guideId: String?,
+        currentPosting: String?,
+    ): StudentOverview {
+        return rpcOne(
+            "add_student",
+            buildJsonObject {
+                put("p_name", name.trim())
+                put("p_email", email.trim())
+                put("p_password", password)
+                put("p_reg_no", regNo.trim())
+                put("p_batch", batchId)
+                put("p_start", startDate)
+                put("p_guide", guideId)
+                put("p_posting", currentPosting)
+            },
+            StudentOverview.serializer(),
+        )
+    }
+
+    override suspend fun removeStudent(studentId: String) {
+        rpc("remove_student", buildJsonObject { put("p_student", studentId) })
+    }
+
+    override suspend fun sendWelcomeEmail(toEmail: String, fullName: String, role: Role, password: String): WelcomeEmailResult {
+        val s = runCatching { settings() }.getOrNull()
+        val fallback = WelcomeEmailFormatter.format(toEmail, fullName, role, password, s?.institutionName, s?.departmentName)
+        val res = runCatching {
+            call {
+                api.function(
+                    "send-welcome-email",
+                    json(
+                        buildJsonObject {
+                            put("to_email", fallback.to)
+                            put("full_name", fullName.trim())
+                            put("role", role.name)
+                            put("password", password)
+                            put("subject", fallback.subject)
+                            put("body", fallback.body)
+                        },
+                    ),
+                )
+            }
+        }.getOrNull() ?: return fallback
+        val obj = runCatching { AppJson.parseToJsonElement(res).jsonObject }.getOrNull() ?: return fallback
+        val sent = obj["sent"]?.jsonPrimitive?.booleanOrNull == true
+        return fallback.copy(
+            subject = obj["subject"]?.jsonPrimitive?.contentOrNull ?: fallback.subject,
+            body = obj["body"]?.jsonPrimitive?.contentOrNull ?: fallback.body,
+            sentByServer = sent,
+        )
     }
 
     private companion object {

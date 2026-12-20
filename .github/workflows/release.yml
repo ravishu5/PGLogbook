@@ -1,0 +1,165 @@
+# Builds signed APKs and publishes them as a GitHub release.
+#
+# Start it from GitHub: Actions ▸ "Release APK" ▸ Run workflow, and pick which part of the version to bump.
+# The workflow bumps android/version.properties, tags the commit (vX.Y.Z), builds, signs and publishes:
+#   PGLogbook.apk       production app (Supabase backend)
+#   PGLogbook-demo.apk  offline demo app
+# Installed apps find the new release on their own and offer to update in place, so nobody has to
+# re-share the APK. The fixed download link for first installs is
+#   https://github.com/<owner>/<repo>/releases/latest/download/PGLogbook.apk
+#
+# Pushing a tag such as v1.4.0 yourself also works: that version is released as it is.
+# Secrets it needs are listed in docs/RELEASES.md.
+name: Release APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version part to increase (none = release the version in android/version.properties)"
+        type: choice
+        options: [patch, minor, major, none]
+        default: patch
+      notes:
+        description: "What's new (optional; shown in the app's update prompt). Empty = generated from commits."
+        type: string
+        required: false
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version
+        shell: bash
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          current=$(sed -n 's/^VERSION_NAME=//p' android/version.properties | tr -d '[:space:]')
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            next="${GITHUB_REF_NAME#v}"
+          else
+            IFS=. read -r major minor patch <<< "$current"
+            case "${BUMP:-patch}" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              patch) patch=$((patch + 1)) ;;
+              none) ;;
+            esac
+            next="$major.$minor.$patch"
+            if git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
+              echo "::error::Tag v$next already exists. Choose a bigger bump or edit android/version.properties."
+              exit 1
+            fi
+          fi
+          if [[ ! "$next" =~ ^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+            echo "::error::Version '$next' must look like MAJOR.MINOR.PATCH with MINOR and PATCH below 100."
+            exit 1
+          fi
+          sed -i "s/^VERSION_NAME=.*/VERSION_NAME=$next/" android/version.properties
+          echo "VERSION=$next" >> "$GITHUB_ENV"
+          echo "Releasing v$next (was $current)"
+
+      - name: Prepare the signing key
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "${RELEASE_KEYSTORE_BASE64:-}" ]]; then
+            echo "::error::The RELEASE_KEYSTORE_BASE64 secret is missing. Every release must be signed with the same key or phones refuse the update. See docs/RELEASES.md."
+            exit 1
+          fi
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test and build
+        working-directory: android
+        shell: bash
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tasks="testDemoDebugUnitTest assembleDemoRelease"
+          if [[ -n "${SUPABASE_URL:-}" && -n "${SUPABASE_ANON_KEY:-}" ]]; then
+            tasks="$tasks assembleSupabaseRelease"
+          else
+            echo "::warning::SUPABASE_URL / SUPABASE_ANON_KEY secrets are not set, so only the demo APK is built."
+          fi
+          ./gradlew $tasks
+
+      - name: Collect and verify the APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp android/app/build/outputs/apk/demo/release/*-release.apk dist/PGLogbook-demo.apk
+          if compgen -G "android/app/build/outputs/apk/supabase/release/*-release.apk" > /dev/null; then
+            cp android/app/build/outputs/apk/supabase/release/*-release.apk dist/PGLogbook.apk
+          fi
+          apksigner="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
+          for apk in dist/*.apk; do
+            echo "== $apk"
+            "$apksigner" verify --print-certs "$apk" | grep -E "SHA-256|DN:"
+          done
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Commit the version and tag it
+        if: github.ref_type != 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- android/version.properties; then
+            git commit -m "Release v$VERSION" -- android/version.properties
+          fi
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          git push origin "HEAD:$GITHUB_REF_NAME" "v$VERSION"
+
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          args=(--title "PG Logbook v$VERSION" --latest)
+          if [[ -n "${NOTES:-}" ]]; then args+=(--notes "$NOTES"); else args+=(--generate-notes); fi
+          gh release create "v$VERSION" dist/* "${args[@]}"
+          {
+            echo "### PG Logbook v$VERSION released"
+            echo ""
+            echo "Download link (always the newest): https://github.com/$GITHUB_REPOSITORY/releases/latest/download/PGLogbook.apk"
+            echo ""
+            echo "Installed apps will offer this update automatically."
+          } >> "$GITHUB_STEP_SUMMARY"

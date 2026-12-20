@@ -1,5 +1,6 @@
 package org.mdpeds.logbook.data
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -22,17 +24,26 @@ import org.mdpeds.logbook.data.local.LocalDatabase
 import org.mdpeds.logbook.data.local.OutboxAction
 import org.mdpeds.logbook.data.local.OutboxEntity
 import org.mdpeds.logbook.data.local.OutboxState
+import org.mdpeds.logbook.data.local.SmtpConfigStore
 import org.mdpeds.logbook.data.local.UserPreferences
+import org.mdpeds.logbook.data.remote.GmailOAuthClient
 import org.mdpeds.logbook.domain.logic.AppJson
 import org.mdpeds.logbook.domain.logic.ReferenceData
+import org.mdpeds.logbook.domain.logic.SmtpMailer
+import org.mdpeds.logbook.domain.logic.WelcomeEmailFormatter
 import org.mdpeds.logbook.domain.model.BackendException
 import org.mdpeds.logbook.domain.model.InstitutionSettings
 import org.mdpeds.logbook.domain.model.ReferenceSnapshot
+import org.mdpeds.logbook.domain.model.Role
 import org.mdpeds.logbook.domain.model.SaveRequest
+import org.mdpeds.logbook.domain.model.SmtpConfig
+import org.mdpeds.logbook.domain.model.StaffMember
+import org.mdpeds.logbook.domain.model.StudentOverview
 import org.mdpeds.logbook.domain.model.Submission
 import org.mdpeds.logbook.domain.model.SubmissionStatus
 import org.mdpeds.logbook.domain.model.Template
 import org.mdpeds.logbook.domain.model.UserSession
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -42,6 +53,25 @@ data class Loaded<T>(val value: T, val offline: Boolean = false)
 
 /** Local (not yet synchronised) state of a record. */
 data class SyncInfo(val state: String, val error: String?, val pendingSubmit: Boolean)
+
+/** Fine-grained change event emitted immediately when a mutation commits on the backend. */
+sealed interface RepoEvent {
+    data object General : RepoEvent
+    data class StudentRemoved(val studentId: String) : RepoEvent
+    data class StudentAdded(val student: StudentOverview) : RepoEvent
+    data class StudentUpdated(val studentId: String, val fields: Map<String, String?> = emptyMap()) : RepoEvent
+    data class FacultyRemoved(val facultyId: String) : RepoEvent
+    data class FacultyAdded(val faculty: StaffMember) : RepoEvent
+    data class FacultyUpdated(
+        val facultyId: String,
+        val fullName: String? = null,
+        val email: String? = null,
+        val designation: String? = null,
+        val unit: String? = null,
+        val isUnitHead: Boolean? = null,
+    ) : RepoEvent
+    data class UserActiveChanged(val userId: String, val active: Boolean) : RepoEvent
+}
 
 /** A logbook record as shown in the app: server data, overlaid with any unsynchronised local draft. */
 data class RecordItem(val submission: Submission, val sync: SyncInfo? = null) {
@@ -67,6 +97,8 @@ class LogbookRepository @Inject constructor(
     private val bundled: BundledReference,
     private val prefs: UserPreferences,
     private val scheduler: SyncScheduler,
+    private val smtpStore: SmtpConfigStore,
+    private val gmailOAuth: GmailOAuthClient,
 ) {
     private val _session = MutableStateFlow<UserSession?>(null)
     val session: StateFlow<UserSession?> = _session.asStateFlow()
@@ -77,14 +109,24 @@ class LogbookRepository @Inject constructor(
     /** Emits whenever data changed locally or on the server through this app. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val _events = MutableSharedFlow<RepoEvent>(extraBufferCapacity = 32)
+    /** Emits specific mutation events so active screens can update immediately. */
+    val events: SharedFlow<RepoEvent> = _events.asSharedFlow()
+
     private val syncMutex = Mutex()
 
     val isDemo get() = backend.isDemo
 
     fun requireSession(): UserSession = _session.value ?: throw BackendException(401, "Please sign in.")
 
-    private fun notifyChanged() {
+    private fun notifyChanged(event: RepoEvent = RepoEvent.General) {
+        _events.tryEmit(event)
         _changes.tryEmit(Unit)
+    }
+
+    private suspend fun invalidateOwnerCache() {
+        val owner = _session.value?.userId ?: "anon"
+        db.cache().deleteByPrefix("$owner:")
     }
 
     // ------------------------------------------------------------ session
@@ -142,10 +184,25 @@ class LogbookRepository @Inject constructor(
         }
     }
 
-    /** Runs an online-only operation and notifies observers on success. */
-    suspend fun <T> online(block: suspend LogbookBackend.() -> T): T {
+    /** Runs an online-only operation, clears stale cached snapshots, and notifies observers on success. */
+    suspend fun <T> online(
+        event: RepoEvent = RepoEvent.General,
+        block: suspend LogbookBackend.() -> T,
+    ): T {
         val result = backend.block()
-        notifyChanged()
+        invalidateOwnerCache()
+        notifyChanged(event)
+        return result
+    }
+
+    /** Runs an online-only operation whose returned value supplies a targeted [RepoEvent]. */
+    suspend fun <T> onlineWithEvent(
+        eventOf: (T) -> RepoEvent,
+        block: suspend LogbookBackend.() -> T,
+    ): T {
+        val result = backend.block()
+        invalidateOwnerCache()
+        notifyChanged(eventOf(result))
         return result
     }
 
@@ -161,13 +218,12 @@ class LogbookRepository @Inject constructor(
         } catch (e: BackendException) {
             null
         }
-        val b = bundled.data
+        val b = withContext(Dispatchers.Default) { bundled.data } // first access parses the bundled JSON
         val data = if (snapshot == null || snapshot.templates.isEmpty()) b else ReferenceData(
             templates = snapshot.templates.sortedBy { it.sortOrder },
             roleOptions = snapshot.roleOptions.ifEmpty { b.roleOptions },
             competencies = snapshot.competencies.ifEmpty { b.competencies },
             targets = snapshot.targets.ifEmpty { b.targets },
-            targetsDisclaimer = b.targetsDisclaimer,
             documents = snapshot.documents.ifEmpty { b.documents },
         )
         _reference.value = data
@@ -176,6 +232,85 @@ class LogbookRepository @Inject constructor(
 
     suspend fun settings(): InstitutionSettings =
         runCatching { cached("settings", InstitutionSettings.serializer()) { backend.settings() }.value }.getOrDefault(InstitutionSettings())
+
+    // ------------------------------------------------------------ automatic SMTP email
+
+    fun smtpConfig(): SmtpConfig = smtpStore.get()
+
+    val isGmailOAuthAvailable: Boolean get() = gmailOAuth.isAvailable
+
+    fun createGmailOAuthUri() = gmailOAuth.createAuthorizationUri()
+
+    suspend fun completeGmailOAuth(callbackUri: String): SmtpConfig {
+        val cfg = gmailOAuth.completeCallback(callbackUri)
+        notifyChanged()
+        return cfg
+    }
+
+    fun saveSmtpConfig(config: SmtpConfig) {
+        smtpStore.save(config)
+        notifyChanged()
+    }
+
+    fun clearSmtpConfig() {
+        smtpStore.clear()
+        notifyChanged()
+    }
+
+    suspend fun sendTestSmtp(config: SmtpConfig, toEmail: String) {
+        val s = settings()
+        val draft = WelcomeEmailResult(
+            to = toEmail.trim(),
+            subject = "PG Logbook Email Test (${s.departmentName})",
+            body = "This test confirms automatic welcome email delivery is working for ${s.departmentName}, ${s.institutionName}.",
+        )
+        if (config.isGmailOAuth) {
+            gmailOAuth.send(config, draft)
+        } else {
+            SmtpMailer.send(config, draft)
+        }
+    }
+
+    /**
+     * Attempts automatic delivery via server Edge Function, Gmail OAuth API, or configured SMTP credentials.
+     * Returns the formatted draft and an optional error string if delivery failed.
+     */
+    suspend fun deliverWelcomeEmail(
+        toEmail: String,
+        fullName: String,
+        role: Role,
+        password: String,
+    ): Pair<WelcomeEmailResult, String?> {
+        val s = settings()
+        val localDraft = WelcomeEmailFormatter.format(toEmail, fullName, role, password, s.institutionName, s.departmentName)
+        if (!backend.isDemo) {
+            val remote = runCatching { backend.sendWelcomeEmail(toEmail, fullName, role, password) }.getOrNull()
+            if (remote?.sentByServer == true) return remote to null
+        }
+
+        val smtp = smtpStore.get()
+        if (smtp.isConfigured) {
+            val sendErr = runCatching {
+                if (smtp.isGmailOAuth) gmailOAuth.send(smtp, localDraft)
+                else SmtpMailer.send(smtp, localDraft)
+            }.exceptionOrNull()
+            if (backend.isDemo) {
+                runCatching { backend.sendWelcomeEmail(toEmail, fullName, role, password) }
+            }
+            return if (sendErr == null) {
+                localDraft.copy(sentByServer = true) to null
+            } else {
+                localDraft.copy(sentByServer = false) to (sendErr.message ?: "Email send failed")
+            }
+        }
+
+        val draft = if (backend.isDemo) {
+            runCatching { backend.sendWelcomeEmail(toEmail, fullName, role, password) }.getOrDefault(localDraft)
+        } else {
+            localDraft
+        }
+        return draft to null
+    }
 
     // ------------------------------------------------------------ records + offline drafts
 
@@ -319,6 +454,7 @@ class LogbookRepository @Inject constructor(
             // Edited again while syncing: keep the newer local change, now based on the new server version.
             db.outbox().upsert(current.copy(baseVersion = newVersion, state = OutboxState.PENDING, error = null))
         }
+        invalidateOwnerCache()
     }
 
     /** Synchronises all pending drafts. Returns the number still waiting (offline). */
@@ -367,6 +503,7 @@ class LogbookRepository @Inject constructor(
             backend.deleteDraft(item.submission.id)
             db.outbox().delete(item.submission.id)
         }
+        invalidateOwnerCache()
         notifyChanged()
     }
 }

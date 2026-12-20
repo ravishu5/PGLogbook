@@ -70,6 +70,9 @@ interface CacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(entity: CacheEntity)
 
+    @Query("DELETE FROM cache WHERE `key` LIKE :prefix || '%'")
+    suspend fun deleteByPrefix(prefix: String)
+
     @Query("DELETE FROM cache")
     suspend fun clear()
 }

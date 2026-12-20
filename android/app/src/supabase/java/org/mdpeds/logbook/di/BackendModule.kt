@@ -7,6 +7,7 @@ import dagger.hilt.components.SingletonComponent
 import org.mdpeds.logbook.data.LogbookBackend
 import org.mdpeds.logbook.data.local.SecureSessionStore
 import org.mdpeds.logbook.data.remote.SupabaseBackend
+import okhttp3.OkHttpClient
 import javax.inject.Singleton
 
 @Module
@@ -14,5 +15,5 @@ import javax.inject.Singleton
 object BackendModule {
     @Provides
     @Singleton
-    fun backend(store: SecureSessionStore): LogbookBackend = SupabaseBackend(store)
+    fun backend(store: SecureSessionStore, http: OkHttpClient): LogbookBackend = SupabaseBackend(store, http)
 }

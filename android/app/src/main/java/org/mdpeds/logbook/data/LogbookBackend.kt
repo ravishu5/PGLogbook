@@ -17,6 +17,7 @@ import org.mdpeds.logbook.domain.model.InvitationRequest
 import org.mdpeds.logbook.domain.model.Option
 import org.mdpeds.logbook.domain.model.ReviewAction
 import org.mdpeds.logbook.domain.model.ReviewQueueItem
+import org.mdpeds.logbook.domain.model.Role
 import org.mdpeds.logbook.domain.model.SaveRequest
 import org.mdpeds.logbook.domain.model.Signoff
 import org.mdpeds.logbook.domain.model.SignoffAction
@@ -27,6 +28,7 @@ import org.mdpeds.logbook.domain.model.Target
 import org.mdpeds.logbook.domain.model.TargetProgress
 import org.mdpeds.logbook.domain.model.Template
 import org.mdpeds.logbook.domain.model.UserSession
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
 
 /**
  * The single backend contract used by the app. All authorization is enforced by the backend
@@ -106,9 +108,20 @@ interface LogbookBackend {
     suspend fun updateSettings(data: JsonObject): InstitutionSettings
     suspend fun setTarget(key: String, value: Int, notes: String?): Target
     suspend fun updateCompetency(code: String, title: String, domain: String, progression: String?): Competency
+    /** Every competency including retired ones (HOD administration). */
+    suspend fun allCompetencies(): List<Competency>
+    /** Adds a competency to the master index and to the sign-off sheet of every resident still in training. */
+    suspend fun addCompetency(code: String, title: String, domain: String, progression: String?): Competency
+    /** Retires (false) or restores (true) a competency; retired ones no longer count towards certification. */
+    suspend fun setCompetencyActive(code: String, active: Boolean): Competency
     suspend fun publishDocument(code: String, content: JsonObject?, pdf: ByteArray?, fileName: String?, notes: String?): AcademicDocument
     suspend fun downloadDocumentFile(storagePath: String): ByteArray
     suspend fun setUserActive(userId: String, active: Boolean)
-    suspend fun updateFacultyProfile(facultyId: String, designation: String?, unit: String?, isUnitHead: Boolean)
+    suspend fun updateFacultyProfile(facultyId: String, fullName: String, email: String?, designation: String?, unit: String?, isUnitHead: Boolean)
     suspend fun updateMyProfile(data: Map<String, String>)
+    suspend fun addFaculty(name: String, email: String, password: String, designation: String?, unit: String?, isUnitHead: Boolean): StaffMember
+    suspend fun removeFaculty(facultyId: String)
+    suspend fun addStudent(name: String, email: String, password: String, regNo: String, batchId: String?, startDate: String, guideId: String?, currentPosting: String?): StudentOverview
+    suspend fun removeStudent(studentId: String)
+    suspend fun sendWelcomeEmail(toEmail: String, fullName: String, role: Role, password: String): WelcomeEmailResult
 }

@@ -11,8 +11,8 @@ The app digitises the institutional *MD Pediatrics – Detailed Competency-Based
 | 1 | Basis and use of this logbook | *Academic documents ▸ Logbook guide* | Read-only, HOD-maintained |
 | 2 | Three-year rotation plan | *Academic documents ▸ Rotation plan*. The resident dashboard shows the current month's priorities | Read-only |
 | 3 | Competency master index (PG-PED-01 … 22, domain, expected progression) | *Academic documents ▸ Competency index*, a competency picker on every form, and *Competency sign-off* (22 rows). The HOD can edit competencies | – |
-| 4 | Suggested minimum clinical exposure targets (14) | *Progress & targets*: recorded, submitted and verified counts against the target. Logs count automatically, for example a ward clinical case counts towards *General pediatric admissions*. The HOD can adjust targets | Counts update automatically on faculty verification |
-| 5 | Suggested procedure targets (20) | *Progress & targets ▸ Procedures*. Counted from the procedure log | As above |
+| 4 | Minimum clinical exposure targets (14) | *Progress & targets*: recorded, submitted and verified counts against the target. Logs count automatically, for example a ward clinical case counts towards *General pediatric admissions*. The HOD can adjust targets | Counts update automatically on faculty verification |
+| 5 | Procedure targets (20) | *Progress & targets ▸ Procedures*. Counted from the procedure log | As above |
 | 6 | Clinical case log (ward / OPD / emergency) | `CLINICAL_CASE`: date, case ref, age/sex, setting, unit, diagnosis, long/short case, role, key learning, faculty, competencies | Resident writes; assigned faculty verifies with feedback or returns with a reason |
 | 7 | Neonatal case log | `NEONATAL_CASE` | Same as 6 |
 | 8 | PICU / critical care log | `PICU_CASE` | Same as 6 |
@@ -48,7 +48,7 @@ The app digitises the institutional *MD Pediatrics – Detailed Competency-Based
 * The paper logbook's text was extracted, and each section and field was compared against `reference-data/templates.json`, `competencies.json` and `targets.json`:
   * 12 templates.
   * 22 competencies with the same codes and progressions.
-  * 14 exposure and 20 procedure targets with the same suggested numbers.
+  * 14 exposure and 20 procedure targets with the same target numbers.
 * Automated checks:
   * `supabase/tests/run.mjs`, 31 tests. Covers the slot counts (36 monthly, 3 annual, 6 Mini-CEX, 6 DOPS, 9 milestones, 22 sign-offs), word limits, rating ranges, assessor rules and the monthly faculty-then-HOD chain.
   * `android/app/src/test/.../DomainTest.kt`, which runs the same rules on the device side.

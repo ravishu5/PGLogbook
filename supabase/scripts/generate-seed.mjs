@@ -77,7 +77,7 @@ for (const d of documents.documents) {
   );
 }
 lines.push('');
-lines.push(`comment on table public.targets is ${lit(targets.disclaimer)};`);
+lines.push(`comment on table public.targets is ${lit(targets.disclaimer ?? 'Versioned departmental training targets (exposure and procedures).')};`);
 
 writeFileSync(out, lines.join('\n') + '\n', 'utf8');
 console.log(`Wrote ${out}`);

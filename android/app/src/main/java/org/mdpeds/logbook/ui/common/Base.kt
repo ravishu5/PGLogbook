@@ -13,7 +13,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.mdpeds.logbook.data.Loaded
 import org.mdpeds.logbook.data.LogbookRepository
+import org.mdpeds.logbook.data.RepoEvent
 import org.mdpeds.logbook.domain.model.BackendException
+import org.mdpeds.logbook.domain.model.Role
+import org.mdpeds.logbook.domain.model.WelcomeEmailResult
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -37,11 +40,46 @@ abstract class BaseViewModel(protected val repo: LogbookRepository) : ViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _welcomeEmails = MutableSharedFlow<WelcomeEmailResult>(extraBufferCapacity = 4)
+    val welcomeEmails: SharedFlow<WelcomeEmailResult> = _welcomeEmails.asSharedFlow()
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     protected fun message(text: String) {
         _messages.tryEmit(text)
+    }
+
+    /** Dispatches the welcome email automatically via backend/SMTP, or emits a draft fallback when SMTP isn't set. */
+    protected suspend fun handleWelcomeEmail(
+        sendEmail: Boolean,
+        toEmail: String,
+        fullName: String,
+        role: Role,
+        password: String,
+        createdMessage: String,
+    ) {
+        if (!sendEmail) {
+            message(createdMessage)
+            return
+        }
+        val outcome = runCatching { repo.deliverWelcomeEmail(toEmail, fullName, role, password) }.getOrNull()
+        if (outcome == null) {
+            message("$createdMessage · Could not prepare email")
+            return
+        }
+        val (email, smtpError) = outcome
+        when {
+            email.sentByServer -> message("$createdMessage · Email sent automatically")
+            smtpError != null -> {
+                message("$createdMessage · SMTP failed ($smtpError)")
+                _welcomeEmails.tryEmit(email)
+            }
+            else -> {
+                message("$createdMessage · Connect Gmail in Administration → Auto Email")
+                _welcomeEmails.tryEmit(email)
+            }
+        }
     }
 
     /** Runs an online action; reports [success] or the backend error. Returns false if it failed. */
@@ -79,6 +117,19 @@ abstract class LoadViewModel<A : Any, T>(repo: LogbookRepository) : BaseViewMode
     /** Called on the main thread after every successful load (initial and silent reloads). */
     protected open fun onLoaded(value: T) {}
 
+    /**
+     * Called when the repository emits a mutation event. Implementations may patch ready state
+     * immediately and return whether a background [refresh] should still run.
+     */
+    protected open fun onRepoEvent(event: RepoEvent): Boolean = true
+
+    protected fun updateReadyState(transform: (T) -> T) {
+        val current = _state.value
+        if (current is UiState.Ready) {
+            _state.value = current.copy(value = transform(current.value))
+        }
+    }
+
     fun bind(a: A) {
         if (args == a) return
         args = a
@@ -86,7 +137,11 @@ abstract class LoadViewModel<A : Any, T>(repo: LogbookRepository) : BaseViewMode
         refresh()
         if (!watching) {
             watching = true
-            viewModelScope.launch { repo.changes.collect { refresh(silent = true) } }
+            viewModelScope.launch {
+                repo.events.collect { event ->
+                    if (onRepoEvent(event)) refresh(silent = true)
+                }
+            }
         }
     }
 

@@ -13,7 +13,7 @@
             "paragraphs": [
               "This logbook is based on the NMC revised competency-based postgraduate MD Paediatrics curriculum. The curriculum describes outcome-based competencies across newborn-to-adolescent care, ambulatory and inpatient care, healthy/ill child care, prevention, family-centred care, emergency care and intensive care.",
               "NMC guidance requires real-time documentation of postings, work done in wards/OPDs/casualty and other areas, procedures assisted/performed and teaching sessions; the logbook is used for periodic faculty assessment, feedback and internal evaluation.",
-              "Suggested case/procedure numbers are training targets and should be adapted to the current university/NMC requirements, institutional workload and available facilities."
+              "Case and procedure targets are set by the department in line with university and NMC requirements, institutional workload and available facilities."
             ]
           },
           {
@@ -70,7 +70,7 @@
     {
       "code": "ROTATION_PLAN",
       "title": "Three-Year Rotation Plan",
-      "description": "Year-wise rotation framework and the suggested monthly distribution of key activities (Appendix).",
+      "description": "Year-wise rotation framework and the month-wise distribution of key activities.",
       "sortOrder": 1,
       "content": {
         "type": "ROTATION_PLAN",
@@ -166,9 +166,6 @@
             "focus": "UG teaching + dissertation"
           }
         ],
-        "notes": [
-          "*Suggested institutional framework; modify to local university/NMC-approved rotation schedule."
-        ],
         "monthlyPriorities": [
           {
             "year": "PGY-1",
@@ -230,20 +227,19 @@
     {
       "code": "COMPETENCY_INDEX",
       "title": "Competency Master Index",
-      "description": "The 22 institutional competencies used across logs, assessments and final sign-off.",
+      "description": "The institutional competencies used across logs, assessments and final sign-off.",
       "sortOrder": 2,
       "content": {
         "type": "COMPETENCY_INDEX",
         "notes": [
-          "Important: competency codes are organized as an institutional mapping/index rather than reproducing the copyrighted curriculum verbatim. The department should cross-check the latest NMC curriculum and university regulations before final adoption.",
-          "Expected progression for every competency is PS ? PI."
+          "Expected progression for every competency is PS → PI."
         ]
       }
     },
     {
       "code": "EXPOSURE_TARGETS",
-      "title": "Suggested Minimum Clinical Exposure Targets",
-      "description": "Suggested cumulative exposure targets over the three-year programme.",
+      "title": "Minimum Clinical Exposure Targets",
+      "description": "Cumulative clinical exposure targets over the three-year programme.",
       "sortOrder": 3,
       "content": {
         "type": "TARGETS",
@@ -261,16 +257,13 @@
           "Submit entries for faculty verification promptly; officially reviewed progress counts faculty-verified entries only.",
           "Link each entry to the relevant competency codes where applicable so that competency progression can be reviewed.",
           "Progress figures in the app are calculated automatically from your stored records; they cannot be entered manually."
-        ],
-        "notes": [
-          "These are suggested departmental training targets, not claimed NMC-mandated numbers. Adjust to patient volume, simulation availability, university rules and documented competence."
         ]
       }
     },
     {
       "code": "PROCEDURE_TARGETS",
-      "title": "Suggested Procedure Targets",
-      "description": "Suggested cumulative procedure and skill targets over the three-year programme.",
+      "title": "Procedure Targets",
+      "description": "Cumulative procedure and skill targets over the three-year programme.",
       "sortOrder": 4,
       "content": {
         "type": "TARGETS",
@@ -282,9 +275,6 @@
           "Log every procedure with your role (O/A/PS/PI), any complication and your reflection.",
           "Each procedure log entry counts once towards the matching procedure target.",
           "Use DOPS for formal direct observation of key procedures."
-        ],
-        "notes": [
-          "These are suggested departmental training targets, not claimed NMC-mandated numbers. Adjust to patient volume, simulation availability, university rules and documented competence."
         ]
       }
     }

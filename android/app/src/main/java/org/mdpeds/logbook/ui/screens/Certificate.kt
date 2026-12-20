@@ -93,7 +93,7 @@ class CertificateViewModel @Inject constructor(
     override suspend fun load(args: String): Loaded<CertificateData> {
         val me = repo.requireSession()
         val ov = runCatching { repo.overview(args).value }.getOrNull()
-        val st = repo.online { certificationStatus(args) }
+        val st = repo.backend.certificationStatus(args)
         val cert = runCatching { repo.backend.certificate(args) }.getOrNull()
         return fresh(CertificateData(me, ov, st, cert))
     }

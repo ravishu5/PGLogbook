@@ -55,7 +55,10 @@ fun FieldInput(f: FieldDef, value: String, onChange: (String) -> Unit, error: St
             if (help != null && error == null) Help(help)
         }
         FieldType.FACULTY -> {
-            DropdownField(f.caption(), value, ctx.facultyOptions, onChange, error = error, allowClear = !f.required)
+            val options = if (value.isNotBlank() && ctx.facultyOptions.none { it.first == value }) {
+                ctx.facultyOptions + (value to (ctx.staffNames[value] ?: "Assigned faculty"))
+            } else ctx.facultyOptions
+            DropdownField(f.caption(), value, options, onChange, error = error, allowClear = !f.required)
             if (ctx.facultyOptions.isEmpty()) Help("No faculty are assigned to you yet. Ask the HOD to assign your guide or unit faculty.")
             else if (help != null && error == null) Help(help)
         }

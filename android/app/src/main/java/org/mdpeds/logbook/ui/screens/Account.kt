@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.mdpeds.logbook.data.Loaded
 import org.mdpeds.logbook.data.LogbookRepository
+import org.mdpeds.logbook.data.update.AppUpdater
 import org.mdpeds.logbook.data.local.OutboxEntity
 import org.mdpeds.logbook.data.local.OutboxState
 import org.mdpeds.logbook.data.local.ThemeMode
@@ -157,7 +158,21 @@ data class ProfileData(val session: UserSession, val student: StudentOverview?, 
 class ProfileViewModel @Inject constructor(
     repo: LogbookRepository,
     private val prefs: UserPreferences,
+    private val updater: AppUpdater,
 ) : LoadViewModel<String, ProfileData>(repo) {
+    val appVersion: String get() = updater.currentVersion
+    val updatesEnabled: Boolean get() = updater.enabled
+
+    fun checkForUpdates() = action {
+        val update = try {
+            updater.check()
+        } catch (e: java.io.IOException) {
+            message("Couldn't check for updates. Check your internet connection and try again.")
+            return@action
+        }
+        if (update == null) message("You're on the latest version ($appVersion).")
+    }
+
     val theme = prefs.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
     val reminders = prefs.remindersEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, true)
     private val _pendingDrafts = MutableStateFlow(0)
@@ -261,6 +276,15 @@ fun ProfileScreen() {
                                     Text("Monthly assessments, pending reviews and returned entries", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Switch(checked = reminders, onCheckedChange = vm::setReminders)
+                            }
+                        }
+                    }
+                    item {
+                        InfoCard {
+                            SectionTitle("About this app")
+                            KeyValue("Version", vm.appVersion)
+                            if (vm.updatesEnabled) {
+                                OutlinedButton(onClick = vm::checkForUpdates, enabled = !busy, modifier = Modifier.testTag("checkUpdates")) { Text("Check for updates") }
                             }
                         }
                     }

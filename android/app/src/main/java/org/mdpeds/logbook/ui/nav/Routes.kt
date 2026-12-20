@@ -20,8 +20,14 @@ object Routes {
     const val ADMIN = "admin"
     const val REPORTS = "reports"
     const val SYNC = "sync"
+    const val ROTATION_EDITOR = "admin-rotation-plan"
 
     private fun e(s: String) = Uri.encode(s)
+
+    fun queue(filter: String? = null) = if (filter == null) QUEUE else "$QUEUE?filter=${e(filter)}"
+    fun assessments(filter: String? = null) = if (filter == null) ASSESSMENTS else "$ASSESSMENTS?filter=${e(filter)}"
+    fun admin(tab: String? = null) = if (tab == null) ADMIN else "$ADMIN?tab=${e(tab)}"
+    fun monitoring(watch: String? = null) = if (watch == null) MONITORING else "$MONITORING?watch=${e(watch)}"
 
     fun category(studentId: String, category: String) = "category/${e(studentId)}/${e(category)}"
     fun records(studentId: String, code: String) = "records/${e(studentId)}/${e(code)}"
@@ -58,5 +64,6 @@ val appNav: AppNav
 
 sealed interface LaunchRequest {
     data class AuthCallback(val uri: String) : LaunchRequest
+    data class GmailOAuthCallback(val uri: String) : LaunchRequest
     data object OpenNotifications : LaunchRequest
 }

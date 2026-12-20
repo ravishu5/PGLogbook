@@ -71,6 +71,17 @@ class RootViewModel @Inject constructor(
         }
     }
 
+    fun completeGmailOAuthCallback(uri: String) {
+        viewModelScope.launch {
+            try {
+                val cfg = repo.completeGmailOAuth(uri)
+                _messages.tryEmit("Gmail connected (${cfg.username}). Emails will send automatically.")
+            } catch (e: Exception) {
+                _messages.tryEmit(e.userMessage())
+            }
+        }
+    }
+
     fun passwordSet() {
         passwordRequired.value = false
     }

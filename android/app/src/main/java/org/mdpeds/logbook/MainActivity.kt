@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data
         when {
             data != null && data.scheme == "mdpeds" && data.host == "auth-callback" -> launchRequests.value = LaunchRequest.AuthCallback(data.toString())
+            data != null && data.scheme == packageName && data.path == "/gmail-callback" -> launchRequests.value = LaunchRequest.GmailOAuthCallback(data.toString())
             intent?.getStringExtra(EXTRA_OPEN) == "notifications" -> launchRequests.value = LaunchRequest.OpenNotifications
         }
     }

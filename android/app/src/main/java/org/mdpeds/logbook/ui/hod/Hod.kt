@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -58,6 +60,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.mdpeds.logbook.data.Loaded
 import org.mdpeds.logbook.data.LogbookRepository
+import org.mdpeds.logbook.data.RepoEvent
 import org.mdpeds.logbook.domain.model.AcademicDocument
 import org.mdpeds.logbook.domain.model.Batch
 import org.mdpeds.logbook.domain.model.Competency
@@ -66,6 +69,7 @@ import org.mdpeds.logbook.domain.model.Invitation
 import org.mdpeds.logbook.domain.model.InvitationRequest
 import org.mdpeds.logbook.domain.model.ReviewQueueItem
 import org.mdpeds.logbook.domain.model.Role
+import org.mdpeds.logbook.domain.model.SmtpConfig
 import org.mdpeds.logbook.domain.model.StaffMember
 import org.mdpeds.logbook.domain.model.StudentOverview
 import org.mdpeds.logbook.domain.model.SubmissionStatus
@@ -88,6 +92,7 @@ import org.mdpeds.logbook.ui.components.FilterRow
 import org.mdpeds.logbook.ui.components.InfoCard
 import org.mdpeds.logbook.ui.components.KeyValue
 import org.mdpeds.logbook.ui.components.OfflineBanner
+import org.mdpeds.logbook.ui.components.PasswordInput
 import org.mdpeds.logbook.ui.components.ScreenList
 import org.mdpeds.logbook.ui.components.SectionTitle
 import org.mdpeds.logbook.ui.components.StatTile
@@ -95,10 +100,13 @@ import org.mdpeds.logbook.ui.components.StateContent
 import org.mdpeds.logbook.ui.components.StatusChip
 import org.mdpeds.logbook.ui.components.TextInput
 import org.mdpeds.logbook.ui.components.Tone
+import org.mdpeds.logbook.ui.components.WelcomeEmailHandler
 import org.mdpeds.logbook.ui.faculty.ASSESSMENT_CODES
 import org.mdpeds.logbook.ui.faculty.QueueCard
 import org.mdpeds.logbook.ui.faculty.StaffHomeViewModel
 import org.mdpeds.logbook.ui.faculty.StudentCard
+import org.mdpeds.logbook.ui.faculty.applyStaffRepoEvent
+import org.mdpeds.logbook.ui.faculty.applyStudentRepoEvent
 import org.mdpeds.logbook.ui.nav.AppScreen
 import org.mdpeds.logbook.ui.nav.Routes
 import org.mdpeds.logbook.ui.nav.appNav
@@ -135,9 +143,9 @@ fun HodHomeScreen() {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             StatTile("Active PG students", "${active.size}", Modifier.weight(1f), onClick = { nav.open(Routes.STUDENTS) })
                             StatTile("Pending reviews", "${d.queue.size}", Modifier.weight(1f), tone = if (d.queue.isEmpty()) null else Tone.PENDING, onClick = { nav.open(Routes.QUEUE) })
-                            StatTile("Awaiting HOD", "$awaitingHod", Modifier.weight(1f), tone = if (awaitingHod == 0) null else Tone.PENDING, onClick = { nav.open(Routes.QUEUE) })
-                            StatTile("Monthly backlog", "$monthlyOpen", Modifier.weight(1f), tone = if (monthlyOpen == 0) null else Tone.RETURNED, onClick = { nav.open(Routes.MONITORING) })
-                            StatTile("Certified", "$certified", Modifier.weight(1f), tone = Tone.APPROVED)
+                            StatTile("Awaiting HOD", "$awaitingHod", Modifier.weight(1f), tone = if (awaitingHod == 0) null else Tone.PENDING, onClick = { nav.open(Routes.queue("HOD")) })
+                            StatTile("Monthly backlog", "$monthlyOpen", Modifier.weight(1f), tone = if (monthlyOpen == 0) null else Tone.RETURNED, onClick = { nav.open(Routes.monitoring("MONTHLY")) })
+                            StatTile("Certified", "$certified", Modifier.weight(1f), tone = Tone.APPROVED, onClick = { nav.open(Routes.monitoring("CERTIFIED")) })
                         }
                     }
                     item {
@@ -171,11 +179,12 @@ fun HodHomeScreen() {
 private enum class Watch(val label: String) { ALL("All"), MONTHLY("Monthly backlog"), REVIEWS("Pending reviews"), SIGNOFFS("Sign-offs incomplete"), CERTIFIED("Certified") }
 
 @Composable
-fun MonitoringScreen() {
+fun MonitoringScreen(initialWatch: String? = null) {
     val vm: StaffHomeViewModel = hiltViewModel()
     LaunchedEffect(Unit) { vm.bind("monitoring") }
     val state by vm.state.collectAsStateWithLifecycle()
-    var watch by rememberSaveable { mutableStateOf(Watch.ALL) }
+    val parsedInitial = initialWatch?.let { w -> Watch.entries.firstOrNull { it.name == w } } ?: Watch.ALL
+    var watch by rememberSaveable(initialWatch) { mutableStateOf(parsedInitial) }
     AppScreen("Monitoring", subtitle = "Logbook progress across the department", topLevel = true) { pad ->
         Box(Modifier.padding(pad)) {
             StateContent(state, onRetry = { vm.refresh() }) { d ->
@@ -210,17 +219,55 @@ data class FacultyData(val staff: List<StaffMember>, val students: List<StudentO
 
 @HiltViewModel
 class FacultyManagementViewModel @Inject constructor(repo: LogbookRepository) : LoadViewModel<String, FacultyData>(repo) {
+    override fun onRepoEvent(event: RepoEvent): Boolean {
+        updateReadyState { d ->
+            d.copy(
+                staff = d.staff.applyStaffRepoEvent(event).filter { it.role != Role.STUDENT }
+                    .sortedWith(compareBy({ !it.active }, { it.role != Role.HOD }, { it.fullName })),
+                students = d.students.applyStudentRepoEvent(event),
+            )
+        }
+        return true
+    }
+
     override suspend fun load(args: String): Loaded<FacultyData> {
         val s = repo.staffList()
         val o = repo.overviews()
         return Loaded(FacultyData(s.value.filter { it.role != Role.STUDENT }.sortedWith(compareBy({ !it.active }, { it.role != Role.HOD }, { it.fullName })), o.value), anyOffline(s, o))
     }
 
-    fun save(id: String, designation: String?, unit: String?, head: Boolean) =
-        action(success = "Profile updated") { repo.online { updateFacultyProfile(id, designation, unit, head) } }
+    fun save(id: String, fullName: String, email: String?, designation: String?, unit: String?, head: Boolean) =
+        action(success = "Profile updated") {
+            repo.online(RepoEvent.FacultyUpdated(id, fullName, email, designation, unit, head)) {
+                updateFacultyProfile(id, fullName, email, designation, unit, head)
+            }
+        }
 
     fun setActive(id: String, active: Boolean) =
-        action(success = if (active) "Account activated" else "Account deactivated") { repo.online { setUserActive(id, active) } }
+        action(success = if (active) "Account activated" else "Account deactivated") {
+            repo.online(RepoEvent.UserActiveChanged(id, active)) { setUserActive(id, active) }
+        }
+
+    fun addFaculty(
+        name: String,
+        email: String,
+        password: String,
+        designation: String?,
+        unit: String?,
+        head: Boolean,
+        sendEmail: Boolean = true,
+        onDone: () -> Unit,
+    ) = action(onSuccess = onDone) {
+        repo.onlineWithEvent({ f: StaffMember -> RepoEvent.FacultyAdded(f) }) {
+            addFaculty(name, email, password, designation, unit, head)
+        }
+        handleWelcomeEmail(sendEmail, email, name, Role.FACULTY, password, "Faculty member added")
+    }
+
+    fun removeFaculty(id: String) =
+        action(success = "Faculty member removed") {
+            repo.online(RepoEvent.FacultyRemoved(id)) { removeFaculty(id) }
+        }
 }
 
 @Composable
@@ -229,14 +276,17 @@ fun FacultyManagementScreen() {
     val vm: FacultyManagementViewModel = hiltViewModel()
     LaunchedEffect(Unit) { vm.bind("faculty") }
     CollectMessages(vm.messages) { nav.snackbar.showSnackbar(it) }
+    WelcomeEmailHandler(vm.welcomeEmails, nav.snackbar)
     val state by vm.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<StaffMember?>(null) }
     var toggling by remember { mutableStateOf<StaffMember?>(null) }
+    var removing by remember { mutableStateOf<StaffMember?>(null) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     AppScreen(
         "Faculty", topLevel = true,
-        fab = { ExtendedFloatingActionButton(onClick = { nav.open(Routes.INVITATIONS) }, icon = { Icon(Icons.Filled.Add, null) }, text = { Text("Invite") }) },
+        fab = { ExtendedFloatingActionButton(onClick = { adding = true }, icon = { Icon(Icons.Filled.Add, null) }, text = { Text("Add faculty") }, modifier = Modifier.testTag("addFaculty")) },
     ) { pad ->
         Box(Modifier.padding(pad)) {
             StateContent(state, onRetry = { vm.refresh() }) { d ->
@@ -258,9 +308,16 @@ fun FacultyManagementScreen() {
                                 if (!f.active) StatusChip("Inactive", Tone.NOT_STARTED)
                             }
                             if (guided > 0) Text("Guide for $guided student(s)", style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 TextButton(onClick = { editing = f }, enabled = !busy) { Text("Edit") }
-                                if (f.id != nav.session.userId) TextButton(onClick = { toggling = f }, enabled = !busy) { Text(if (f.active) "Deactivate" else "Activate") }
+                                if (f.id != nav.session.userId) {
+                                    TextButton(onClick = { toggling = f }, enabled = !busy) { Text(if (f.active) "Deactivate" else "Activate") }
+                                    TextButton(
+                                        onClick = { removing = f },
+                                        enabled = !busy,
+                                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    ) { Text("Remove") }
+                                }
                             }
                         }
                     }
@@ -268,7 +325,17 @@ fun FacultyManagementScreen() {
             }
         }
     }
-    editing?.let { f -> FacultyDialog(f, onDismiss = { editing = null }) { des, unit, head -> editing = null; vm.save(f.id, des, unit, head) } }
+    if (adding) {
+        AddFacultyDialog(busy, onDismiss = { adding = false }) { name, email, password, des, unit, head, sendEmail ->
+            vm.addFaculty(name, email, password, des, unit, head, sendEmail) { adding = false }
+        }
+    }
+    editing?.let { f ->
+        FacultyDialog(f, onDismiss = { editing = null }) { name, email, des, unit, head ->
+            editing = null
+            vm.save(f.id, name, email, des, unit, head)
+        }
+    }
     toggling?.let { f ->
         ConfirmDialog(
             title = if (f.active) "Deactivate ${f.fullName}?" else "Activate ${f.fullName}?",
@@ -277,18 +344,83 @@ fun FacultyManagementScreen() {
             onDismiss = { toggling = null }, onConfirm = { toggling = null; vm.setActive(f.id, !f.active) },
         )
     }
+    removing?.let { f ->
+        ConfirmDialog(
+            title = "Remove ${f.fullName}?",
+            message = "This will permanently remove this faculty member from the department and clear their student assignments.",
+            confirm = "Remove",
+            onDismiss = { removing = null },
+            onConfirm = { removing = null; vm.removeFaculty(f.id) },
+        )
+    }
 }
 
 @Composable
-private fun FacultyDialog(f: StaffMember, onDismiss: () -> Unit, onConfirm: (String?, String?, Boolean) -> Unit) {
+private fun AddFacultyDialog(busy: Boolean, onDismiss: () -> Unit, onConfirm: (String, String, String, String?, String?, Boolean, Boolean) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var designation by rememberSaveable { mutableStateOf("Assistant Professor") }
+    var unit by rememberSaveable { mutableStateOf("") }
+    var head by rememberSaveable { mutableStateOf(false) }
+    var sendEmail by rememberSaveable { mutableStateOf(true) }
+    val emailOk = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim())
+    val passwordOk = password.length >= 6
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add faculty member") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextInput("Full name", name, { name = it })
+                TextInput("Email", email, { email = it }, keyboardType = KeyboardType.Email, error = if (email.isNotBlank() && !emailOk) "Enter a valid email" else null)
+                PasswordInput(
+                    "Password",
+                    password,
+                    { password = it },
+                    error = if (password.isNotEmpty() && !passwordOk) "At least 6 characters" else null,
+                    supporting = "Login password for this faculty member",
+                )
+                TextInput("Designation", designation, { designation = it })
+                TextInput("Unit", unit, { unit = it })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Unit head", Modifier.weight(1f))
+                    Switch(checked = head, onCheckedChange = { head = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Send welcome email", style = MaterialTheme.typography.bodyMedium)
+                        Text("Includes username, password & brief instructions", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = sendEmail, onCheckedChange = { sendEmail = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(name.trim(), email.trim(), password, designation.trim().ifBlank { null }, unit.trim().ifBlank { null }, head, sendEmail) },
+                enabled = !busy && emailOk && passwordOk && name.isNotBlank(),
+                modifier = Modifier.testTag("confirmAddFaculty"),
+            ) { Text("Add faculty") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun FacultyDialog(f: StaffMember, onDismiss: () -> Unit, onConfirm: (String, String?, String?, String?, Boolean) -> Unit) {
+    var fullName by rememberSaveable { mutableStateOf(f.fullName) }
+    var email by rememberSaveable { mutableStateOf(f.email) }
     var designation by rememberSaveable { mutableStateOf(f.designation.orEmpty()) }
     var unit by rememberSaveable { mutableStateOf(f.unit.orEmpty()) }
     var head by rememberSaveable { mutableStateOf(f.isUnitHead == true) }
+    val emailOk = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim())
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(f.fullName) },
+        title = { Text("Edit faculty details") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextInput("Full name", fullName, { fullName = it })
+                TextInput("Email", email, { email = it }, keyboardType = KeyboardType.Email, error = if (email.isNotBlank() && !emailOk) "Enter a valid email" else null)
                 TextInput("Designation", designation, { designation = it })
                 TextInput("Unit", unit, { unit = it })
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -297,7 +429,20 @@ private fun FacultyDialog(f: StaffMember, onDismiss: () -> Unit, onConfirm: (Str
                 }
             }
         },
-        confirmButton = { Button(onClick = { onConfirm(designation.trim().ifBlank { null }, unit.trim().ifBlank { null }, head) }) { Text("Save") } },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        fullName.trim(),
+                        email.trim().ifBlank { null },
+                        designation.trim().ifBlank { null },
+                        unit.trim().ifBlank { null },
+                        head,
+                    )
+                },
+                enabled = fullName.isNotBlank() && emailOk,
+            ) { Text("Save") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -309,7 +454,7 @@ data class InvitationsData(val invitations: List<Invitation>, val batches: List<
 @HiltViewModel
 class InvitationsViewModel @Inject constructor(repo: LogbookRepository) : LoadViewModel<String, InvitationsData>(repo) {
     override suspend fun load(args: String): Loaded<InvitationsData> {
-        val inv = repo.online { invitations() }
+        val inv = repo.backend.invitations()
         val batches = runCatching { repo.backend.batches() }.getOrDefault(emptyList())
         val staff = runCatching { repo.staffList().value }.getOrDefault(emptyList())
         return fresh(InvitationsData(inv.sortedByDescending { it.createdAt }, batches, staff.filter { it.active && it.role != Role.STUDENT }))
@@ -438,6 +583,8 @@ data class AdminData(
     val targets: List<Target>,
     val competencies: List<Competency>,
     val documents: List<AcademicDocument>,
+    val smtp: SmtpConfig,
+    val gmailOAuthAvailable: Boolean,
 )
 
 @HiltViewModel
@@ -446,10 +593,37 @@ class AdminViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
 ) : LoadViewModel<String, AdminData>(repo) {
     override suspend fun load(args: String): Loaded<AdminData> {
-        val settings = repo.online { settings() }
+        val settings = repo.backend.settings()
         val batches = repo.backend.batches()
         val ref = repo.refreshReference()
-        return fresh(AdminData(settings, batches.sortedByDescending { it.intakeDate.orEmpty() }, ref.targets.sortedBy { it.sortOrder }, ref.competencies.sortedBy { it.sortOrder }, ref.documents.sortedBy { it.sortOrder }))
+        val competencies = runCatching { repo.backend.allCompetencies() }.getOrElse { ref.competencies }
+        val smtp = repo.smtpConfig()
+        return fresh(
+            AdminData(
+                settings = settings,
+                batches = batches.sortedByDescending { it.intakeDate.orEmpty() },
+                targets = ref.targets.sortedBy { it.sortOrder },
+                competencies = competencies.sortedWith(compareBy({ !it.active }, { it.sortOrder })),
+                documents = ref.documents.sortedBy { it.sortOrder },
+                smtp = smtp,
+                gmailOAuthAvailable = repo.isGmailOAuthAvailable,
+            ),
+        )
+    }
+
+    fun gmailOAuthUri(): Uri = repo.createGmailOAuthUri()
+
+    fun saveSmtp(config: SmtpConfig) = action(success = "Email settings saved") {
+        repo.saveSmtpConfig(config)
+    }
+
+    fun clearSmtp() = action(success = "Email disconnected") {
+        repo.clearSmtpConfig()
+    }
+
+    fun testSmtp(config: SmtpConfig, recipient: String) = action(success = "Connected! Test email sent to $recipient") {
+        repo.saveSmtpConfig(config)
+        repo.sendTestSmtp(config, recipient)
     }
 
     fun saveSettings(data: JsonObject) = action(success = "Settings saved") { repo.online { updateSettings(data) } }
@@ -462,10 +636,23 @@ class AdminViewModel @Inject constructor(
         repo.refreshReference()
     }
 
-    fun saveCompetency(code: String, title: String, domain: String, progression: String?) = action(success = "Competency updated") {
-        repo.online { updateCompetency(code, title, domain, progression) }
-        repo.refreshReference()
-    }
+    fun saveCompetency(code: String, title: String, domain: String, progression: String?, onDone: () -> Unit) =
+        action(success = "Competency updated", onSuccess = onDone) {
+            repo.online { updateCompetency(code, title, domain, progression) }
+            repo.refreshReference()
+        }
+
+    fun addCompetency(code: String, title: String, domain: String, progression: String?, onDone: () -> Unit) =
+        action(success = "Competency $code added", onSuccess = onDone) {
+            repo.online { addCompetency(code, title, domain, progression) }
+            repo.refreshReference()
+        }
+
+    fun setCompetencyActive(code: String, active: Boolean, onDone: () -> Unit) =
+        action(success = if (active) "Competency restored" else "Competency retired", onSuccess = onDone) {
+            repo.online { setCompetencyActive(code, active) }
+            repo.refreshReference()
+        }
 
     fun publishJson(code: String, text: String, notes: String?, onDone: () -> Unit) = action(success = "New version published", onSuccess = onDone) {
         val content = try {
@@ -485,29 +672,50 @@ class AdminViewModel @Inject constructor(
     }
 }
 
-private enum class AdminTab(val label: String) { SETTINGS("Institution"), BATCHES("Batches"), TARGETS("Targets"), COMPETENCIES("Competencies"), DOCUMENTS("Documents") }
+private enum class AdminTab(val label: String) {
+    SETTINGS("Institution"),
+    EMAIL("Auto Email"),
+    BATCHES("Batches"),
+    TARGETS("Targets"),
+    COMPETENCIES("Competencies"),
+    DOCUMENTS("Documents"),
+}
 
 @Composable
-fun AdminScreen() {
+fun AdminScreen(initialTab: String? = null) {
     val nav = appNav
     val vm: AdminViewModel = hiltViewModel()
     LaunchedEffect(Unit) { vm.bind("admin") }
     CollectMessages(vm.messages) { nav.snackbar.showSnackbar(it) }
     val state by vm.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf(AdminTab.SETTINGS) }
+    var tab by rememberSaveable { mutableStateOf(AdminTab.entries.firstOrNull { it.name == initialTab } ?: AdminTab.SETTINGS) }
     var batchEdit by remember { mutableStateOf<Batch?>(null) }
     var newBatch by rememberSaveable { mutableStateOf(false) }
     var targetEdit by remember { mutableStateOf<Target?>(null) }
     var compEdit by remember { mutableStateOf<Competency?>(null) }
+    var newCompetency by rememberSaveable { mutableStateOf(false) }
     var docEdit by remember { mutableStateOf<AcademicDocument?>(null) }
-    AppScreen("Administration", topLevel = true) { pad ->
+    // Opened from a document ("Edit") it behaves as a sub-screen with Back.
+    AppScreen("Administration", topLevel = initialTab == null) { pad ->
         Box(Modifier.padding(pad)) {
             StateContent(state, onRetry = { vm.refresh() }) { d ->
                 ScreenList {
                     item { FilterRow(AdminTab.entries.map { it to it.label }, tab) { tab = it } }
                     when (tab) {
                         AdminTab.SETTINGS -> item { SettingsForm(d.settings, busy) { vm.saveSettings(it) } }
+                        AdminTab.EMAIL -> item {
+                            SmtpSettingsForm(
+                                initial = d.smtp,
+                                gmailOAuthAvailable = d.gmailOAuthAvailable,
+                                defaultTestRecipient = nav.session.email,
+                                busy = busy,
+                                onLaunchGmailOAuth = { CustomTabsIntent.Builder().build().launchUrl(it, vm.gmailOAuthUri()) },
+                                onSave = { vm.saveSmtp(it) },
+                                onTest = { cfg, recipient -> vm.testSmtp(cfg, recipient) },
+                                onClear = { vm.clearSmtp() },
+                            )
+                        }
                         AdminTab.BATCHES -> {
                             item { Button(onClick = { newBatch = true }, enabled = !busy) { Text("Add batch") } }
                             if (d.batches.isEmpty()) item { EmptyState("No batches yet") }
@@ -534,12 +742,26 @@ fun AdminScreen() {
                             }
                         }
                         AdminTab.COMPETENCIES -> {
-                            d.competencies.groupBy { it.domain }.forEach { (domain, list) ->
-                                item { SectionTitle(domain) }
+                            item {
+                                Button(onClick = { newCompetency = true }, enabled = !busy, modifier = Modifier.testTag("addCompetency")) {
+                                    Icon(Icons.Filled.Add, null); Text("Add competency")
+                                }
+                            }
+                            item {
+                                Text(
+                                    "${d.competencies.count { it.active }} active competencies form the master index and the final sign-off sheet. Tap one to edit or retire it.",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            d.competencies.groupBy { if (it.active) it.domain else "Retired" }.forEach { (domain, list) ->
+                                item(key = "dom:$domain") { SectionTitle(domain) }
                                 items(list, key = { it.code }) { c ->
-                                    InfoCard(onClick = { compEdit = c }) {
+                                    InfoCard(onClick = { compEdit = c }, modifier = Modifier.testTag("comp:${c.code}")) {
                                         Text("${c.code} · ${c.title}", style = MaterialTheme.typography.bodyLarge)
-                                        Text(c.progression, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            if (c.active) c.progression else "${c.domain} · retired",
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -547,7 +769,13 @@ fun AdminScreen() {
                         AdminTab.DOCUMENTS -> {
                             item { Text("Publishing creates a new version. Earlier versions are kept for the audit trail.", style = MaterialTheme.typography.bodySmall) }
                             items(d.documents, key = { it.code }) { doc ->
-                                InfoCard(onClick = { docEdit = doc }) {
+                                InfoCard(onClick = {
+                                    when (doc.code) {
+                                        "ROTATION_PLAN" -> nav.open(Routes.ROTATION_EDITOR)
+                                        "COMPETENCY_INDEX" -> tab = AdminTab.COMPETENCIES
+                                        else -> docEdit = doc
+                                    }
+                                }) {
                                     Text(doc.title, style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         listOfNotNull("Version ${doc.versionNo}", doc.publishedAt?.let { "published ${formatDate(it)}" }, doc.fileName).joinToString(" · "),
@@ -567,13 +795,175 @@ fun AdminScreen() {
         }
     }
     targetEdit?.let { t -> TargetDialog(t, onDismiss = { targetEdit = null }) { v, n -> targetEdit = null; vm.saveTarget(t.key, v, n) } }
-    compEdit?.let { c -> CompetencyDialog(c, onDismiss = { compEdit = null }) { ti, dom, pr -> compEdit = null; vm.saveCompetency(c.code, ti, dom, pr) } }
+    (state as? UiState.Ready)?.value?.let { d ->
+        val domains = remember(d.competencies) { d.competencies.filter { it.active }.map { it.domain }.distinct() }
+        if (newCompetency) {
+            CompetencyDialog(
+                existing = null, suggestedCode = remember(d.competencies) { nextCompetencyCode(d.competencies) }, domains = domains, busy = busy,
+                onDismiss = { newCompetency = false }, onSetActive = {},
+            ) { code, ti, dom, pr -> vm.addCompetency(code, ti, dom, pr) { newCompetency = false } }
+        }
+        compEdit?.let { c ->
+            CompetencyDialog(
+                existing = c, suggestedCode = c.code, domains = domains, busy = busy,
+                onDismiss = { compEdit = null }, onSetActive = { active -> vm.setCompetencyActive(c.code, active) { compEdit = null } },
+            ) { _, ti, dom, pr -> vm.saveCompetency(c.code, ti, dom, pr) { compEdit = null } }
+        }
+    }
     docEdit?.let { doc ->
         DocumentDialog(
             doc, busy, onDismiss = { docEdit = null },
             onJson = { text, notes -> vm.publishJson(doc.code, text, notes) { docEdit = null } },
             onPdf = { uri, notes -> vm.publishPdf(doc.code, uri, notes) { docEdit = null } },
         )
+    }
+}
+
+@Composable
+private fun SmtpSettingsForm(
+    initial: SmtpConfig,
+    gmailOAuthAvailable: Boolean,
+    defaultTestRecipient: String,
+    busy: Boolean,
+    onLaunchGmailOAuth: (Context) -> Unit,
+    onSave: (SmtpConfig) -> Unit,
+    onTest: (SmtpConfig, String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val context = LocalContext.current
+    val defaultGmail = remember(initial.username, defaultTestRecipient) {
+        when {
+            initial.username.contains("@gmail.com", ignoreCase = true) -> initial.username
+            defaultTestRecipient.contains("@gmail.com", ignoreCase = true) -> defaultTestRecipient
+            else -> ""
+        }
+    }
+    var gmailEmail by rememberSaveable(defaultGmail) { mutableStateOf(defaultGmail) }
+    var gmailAppCode by rememberSaveable(initial.password) {
+        mutableStateOf(if (initial.host == "smtp.gmail.com" && !initial.isGmailOAuth) initial.password else "")
+    }
+    var showAdvanced by rememberSaveable {
+        mutableStateOf(initial.isConfigured && !initial.isGmailOAuth && initial.host != "smtp.gmail.com")
+    }
+
+    var host by rememberSaveable(initial.host) { mutableStateOf(initial.host.ifBlank { "smtp.gmail.com" }) }
+    var portText by rememberSaveable(initial.port) { mutableStateOf(initial.port.toString()) }
+    var security by rememberSaveable(initial.security) { mutableStateOf(initial.security.takeUnless { it == "OAUTH" }.orEmpty().ifBlank { "SSL" }) }
+    var username by rememberSaveable(initial.username) { mutableStateOf(initial.username) }
+    var password by rememberSaveable(initial.password) { mutableStateOf(initial.password) }
+    var fromEmail by rememberSaveable(initial.fromEmail) { mutableStateOf(initial.fromEmail) }
+    var testTo by rememberSaveable(defaultTestRecipient) { mutableStateOf(defaultTestRecipient) }
+
+    val cleanGmail = gmailEmail.trim()
+    val cleanAppCode = gmailAppCode.filterNot { it.isWhitespace() }
+    val gmailOk = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(cleanGmail) && cleanAppCode.length >= 8
+    val gmailConfig = SmtpConfig(
+        host = "smtp.gmail.com",
+        port = 465,
+        username = cleanGmail,
+        password = cleanAppCode,
+        fromEmail = cleanGmail,
+        security = "SSL",
+    )
+
+    val port = portText.toIntOrNull()
+    val portOk = port != null && port in 1..65535
+    val advancedConfig = SmtpConfig(
+        host = host.trim(),
+        port = port ?: 465,
+        username = username.trim(),
+        password = password,
+        fromEmail = fromEmail.trim(),
+        security = security,
+    )
+    val testEmailOk = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(testTo.trim())
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Banner(
+            text = when {
+                initial.isGmailOAuth -> "Gmail connected (${initial.username}). New students and faculty receive login emails automatically."
+                initial.isConfigured -> "Automatic email is active (${initial.effectiveFrom}). Login credentials are sent automatically."
+                else -> "Connect your Gmail once below so new students and faculty receive their username and password automatically."
+            },
+            tone = if (initial.isConfigured) Tone.APPROVED else Tone.PENDING,
+        )
+
+        if (initial.isConfigured) {
+            InfoCard {
+                SectionTitle("Connected sender")
+                KeyValue("Account", initial.effectiveFrom)
+                KeyValue("Mode", if (initial.isGmailOAuth) "Gmail (1-Tap Permission)" else "Automatic SMTP")
+                TextInput("Send test email to", testTo, { testTo = it }, keyboardType = KeyboardType.Email)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onTest(initial, testTo.trim()) },
+                        enabled = !busy && testEmailOk,
+                    ) { Text("Send test email") }
+                    OutlinedButton(onClick = onClear, enabled = !busy) { Text("Disconnect") }
+                }
+            }
+        }
+
+        if (!initial.isGmailOAuth) {
+            InfoCard {
+                SectionTitle("Connect Gmail")
+                if (gmailOAuthAvailable) {
+                    Text("Sign in with Google and grant Gmail send permission in one tap — no passwords needed.", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { onLaunchGmailOAuth(context) }, enabled = !busy) {
+                        Text("Connect Gmail (1-Tap Permission)")
+                    }
+                    Text("Or connect with a Gmail App Password:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text(
+                        "Tap below to open Google App Passwords, create a 16-letter code once, and paste it here. All server settings are filled automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(
+                        onClick = { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse("https://myaccount.google.com/apppasswords")) },
+                        enabled = !busy,
+                    ) { Text("1. Open Google App Passwords") }
+                }
+                TextInput("Your Gmail address", gmailEmail, { gmailEmail = it }, keyboardType = KeyboardType.Email)
+                PasswordInput(
+                    "16-letter Google App Password",
+                    gmailAppCode,
+                    { gmailAppCode = it },
+                    supporting = "Spaces are removed automatically when you paste",
+                )
+                Button(
+                    onClick = { onTest(gmailConfig, cleanGmail) },
+                    enabled = !busy && gmailOk,
+                ) { Text("Connect & Send Test Email") }
+            }
+        }
+
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Hide advanced mail server settings" else "Advanced: Outlook or institutional mail server")
+        }
+
+        if (showAdvanced) {
+            InfoCard {
+                SectionTitle("Custom mail server (SMTP)")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { host = "smtp.office365.com"; portText = "587"; security = "STARTTLS" }, enabled = !busy) { Text("Outlook (587)") }
+                    OutlinedButton(onClick = { host = "smtp.zoho.com"; portText = "465"; security = "SSL" }, enabled = !busy) { Text("Zoho (465)") }
+                }
+                TextInput("SMTP host", host, { host = it })
+                TextInput("Port", portText, { portText = it.filter(Char::isDigit).take(5) }, keyboardType = KeyboardType.Number, error = if (portText.isNotEmpty() && !portOk) "Enter a valid port (1–65535)" else null)
+                FilterRow(listOf("SSL" to "SSL / TLS (465)", "STARTTLS" to "STARTTLS (587)"), security) {
+                    security = it
+                    if (it == "SSL" && portText == "587") portText = "465"
+                    if (it == "STARTTLS" && portText == "465") portText = "587"
+                }
+                TextInput("Username / email", username, { username = it }, keyboardType = KeyboardType.Email)
+                PasswordInput("Password", password, { password = it })
+                TextInput("From email (optional)", fromEmail, { fromEmail = it }, keyboardType = KeyboardType.Email)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onSave(advancedConfig) }, enabled = !busy && advancedConfig.isConfigured) { Text("Save") }
+                    OutlinedButton(onClick = { onTest(advancedConfig, testTo.trim()) }, enabled = !busy && advancedConfig.isConfigured && testEmailOk) { Text("Save & Test") }
+                }
+            }
+        }
     }
 }
 
@@ -676,28 +1066,6 @@ private fun TargetDialog(t: Target, onDismiss: () -> Unit, onConfirm: (Int, Stri
 }
 
 @Composable
-private fun CompetencyDialog(c: Competency, onDismiss: () -> Unit, onConfirm: (String, String, String?) -> Unit) {
-    var title by rememberSaveable { mutableStateOf(c.title) }
-    var domain by rememberSaveable { mutableStateOf(c.domain) }
-    var progression by rememberSaveable { mutableStateOf(c.progression) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(c.code) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextInput("Title", title, { title = it }, singleLine = false)
-                TextInput("Domain", domain, { domain = it })
-                TextInput("Expected progression", progression, { progression = it })
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(title.trim(), domain.trim(), progression.trim().ifBlank { null }) }, enabled = title.isNotBlank() && domain.isNotBlank()) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
 private fun DocumentDialog(
     doc: AcademicDocument,
     busy: Boolean,
@@ -793,7 +1161,7 @@ class ReportsViewModel @Inject constructor(
             Report.TARGETS -> {
                 val id = requireNotNull(studentId) { "Choose a student" }
                 val name = d.students.firstOrNull { it.studentId == id }?.fullName.orEmpty()
-                val rows = repo.online { targetProgress(id) }.sortedBy { it.sortOrder }
+                val rows = repo.backend.targetProgress(id).sortedBy { it.sortOrder }
                 Table(
                     "Target progress — $name", now, listOf("Item", "Category", "Target", "Recorded", "Submitted", "Verified", "% verified"),
                     rows.map { listOf(it.label, it.category.lowercase(), "${it.targetValue}", "${it.recorded}", "${it.submitted}", "${it.verified}", "${it.verifiedPercent}%") },
@@ -803,7 +1171,7 @@ class ReportsViewModel @Inject constructor(
                 val id = requireNotNull(studentId) { "Choose a student" }
                 val name = d.students.firstOrNull { it.studentId == id }?.fullName.orEmpty()
                 val comps = repo.reference().competencies.associateBy { it.code }
-                val rows = repo.online { signoffs(id) }.sortedBy { comps[it.competencyCode]?.sortOrder ?: 0 }
+                val rows = repo.backend.signoffs(id).sortedBy { comps[it.competencyCode]?.sortOrder ?: 0 }
                 Table(
                     "Competency sign-offs — $name", now, listOf("Code", "Competency", "Observed", "Supervised", "Independent", "Status", "Signed off by"),
                     rows.map {
@@ -874,7 +1242,7 @@ fun ReportsScreen() {
                                 DropdownField("Student", student, d.students.map { it.studentId to it.fullName }, { student = it })
                             }
                             FilterRow(listOf("pdf" to "PDF", "csv" to "CSV (Excel)"), format) { format = it }
-                            val ready = !busy && (!r.needsStudent || student != null)
+                            val ready = !busy && (!r.needsStudent || d.students.any { it.studentId == student })
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { vm.export(report, student, format, "view") }, enabled = ready, modifier = Modifier.testTag("exportView")) { Text("View") }
                                 OutlinedButton(onClick = { vm.export(report, student, format, "share") }, enabled = ready) { Text("Share") }
